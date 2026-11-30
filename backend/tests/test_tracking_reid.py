@@ -378,5 +378,27 @@ def test_large_static_barricade_with_box_jitter_never_marked_moved_or_counted():
     assert last_tracks[0].is_stationary is True
 
 
+def test_swaying_bush_headlight_sweep_revoked_and_suppressed():
+    import numpy as np
+
+    processor = _make_mock_processor()
+    processor._prev_gray = None
+
+    bush_box = [306.0, 80.0, 354.0, 112.0]
+    # Simulate passing car headlights brightening the bush on frame 2, then darkening again
+    brightness_levels = [60, 120, 65, 62]
+    last_tracks = []
+    for luma in brightness_levels:
+        frame = np.full((360, 640, 3), 50, dtype=np.uint8)
+        frame[80:112, 306:354] = luma
+        # Low-confidence bush falsely labeled as car (conf=0.25)
+        processor.model.track.return_value = [MockResult([MockBox(bush_box, 0.25, 2)], [32])]
+        last_tracks = processor.process(frame)
+        assert last_tracks[0].has_moved is False
+
+    assert last_tracks[0].is_stationary is True
+
+
+
 
 

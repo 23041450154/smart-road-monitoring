@@ -205,6 +205,10 @@ CAMERA_EXCLUSION_ZONES: dict[int, list[list[tuple[float, float]]]] = {
         # Cam 4 (Masjid Agung) - bottom-left fountain monument & bright spotlights
         [(0.0, 0.45), (0.36, 0.65), (0.36, 1.0), (0.0, 1.0)],
     ],
+    5: [
+        # Cam 5 (Simpang Angkatan 45) - raised center median garden / bushes / LRT pillar base
+        [(0.32, 0.18), (0.64, 0.18), (0.64, 0.33), (0.32, 0.33)],
+    ],
     8: [
         # Cam 8 (Punti Kayu) - far-left pole on median divider [x < 80, y > 270]
         [(0.0, 0.75), (0.13, 0.75), (0.13, 1.0), (0.0, 1.0)],
@@ -655,9 +659,9 @@ class YoloByteTrackProcessor:
 
             if motion_stats is not None:
                 mean_diff, edge_frac = motion_stats
-                # Real moving vehicles exhibit strong live pixel change immediately (mean>=3.2, >=6% edge pixels),
-                # whereas static barricades/parked cars/curbs stay near mean~0.4 and edge_frac~0.000.
-                instant_pixel_motion = mean_diff >= 3.2 and edge_frac >= 0.06
+                # Only high-confidence vehicles (conf>=0.42) get instant frame-1 pixel-motion promotion;
+                # low-conf bushes/curbs swept by passing car headlights must physically travel (>=10px, IoU<0.72).
+                instant_pixel_motion = conf >= 0.42 and mean_diff >= 3.2 and edge_frac >= 0.06
                 has_pixel_change = mean_diff >= 1.5 and edge_frac >= 0.02
                 has_moved = prev_has_moved or instant_pixel_motion or (
                     net_disp >= max(10.0, 0.16 * max(bw, bh)) and start_iou < 0.72 and has_pixel_change
@@ -667,12 +671,15 @@ class YoloByteTrackProcessor:
                 has_pixel_change = True
                 has_moved = prev_has_moved or (net_disp >= min_move_disp and start_iou < 0.65)
 
+            # Self-correcting stationary revocation: if a bush/curb was briefly promoted by a passing
+            # headlight sweep on frame 1-2 but still sits at the exact same coordinates by hit 4, revoke it.
+            if hits >= 4 and net_disp < 8.0 and start_iou >= 0.70:
+                has_moved = False
+
             anchor_disp = math.hypot(new_cx - anchor_center[0], new_cy - anchor_center[1])
             speed = math.hypot(vx_sec, vy_sec)
             min_anchor_disp = max(10.0, 0.16 * max(bw, bh))
-            if (anchor_disp >= min_anchor_disp and has_pixel_change) or (
-                mean_diff is not None and edge_frac is not None and mean_diff >= 3.2 and edge_frac >= 0.06
-            ):
+            if anchor_disp >= min_anchor_disp and has_pixel_change:
                 anchor_center = (new_cx, new_cy)
                 anchor_time = now
 

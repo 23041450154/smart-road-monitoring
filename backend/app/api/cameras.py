@@ -943,6 +943,8 @@ async def _generate_video_stream(camera: Camera, video_source: str, request: Req
             exclusion_zones = CAMERA_EXCLUSION_ZONES.get(4, [])
         elif "charitas" in lower_name:
             exclusion_zones = CAMERA_EXCLUSION_ZONES.get(1, [])
+        elif "angkatan 45" in lower_name:
+            exclusion_zones = CAMERA_EXCLUSION_ZONES.get(5, [])
 
     counting_line = camera.counting_line or [[0.1, 0.55], [0.9, 0.55]]
     hub = CameraStreamHub.get_hub()
