@@ -142,9 +142,7 @@ def _draw(frame, tracks: list[Track]) -> None:
     for track in tracks:
         if getattr(track, "is_stationary", False):
             continue
-        if not getattr(track, "has_moved", False) and (
-            getattr(track, "hits", 1) < 2 or track.confidence < 0.38
-        ):
+        if not getattr(track, "has_moved", False):
             continue
         left, top, right, bottom = map(int, track.bounding_box)
         cv2.rectangle(frame, (left, top), (right, bottom), (48, 209, 88), 2)

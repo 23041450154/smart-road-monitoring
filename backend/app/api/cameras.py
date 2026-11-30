@@ -204,11 +204,8 @@ def _annotate_frame(
     for track in tracks:
         if getattr(track, "is_stationary", False):
             continue
-        # Draw confirmed moving vehicles immediately (even at night-time low conf),
-        # while suppressing unconfirmed static low-confidence blobs (curbs/poles/reflections)
-        if not getattr(track, "has_moved", False) and (
-            getattr(track, "hits", 1) < 2 or track.confidence < 0.38
-        ):
+        # Only draw confirmed moving vehicles so static barriers/parked cars/kiosks never flicker on screen
+        if not getattr(track, "has_moved", False):
             continue
         try:
             b = track.bounding_box
@@ -940,8 +937,12 @@ LOADING_JPEG = _create_placeholder_jpeg("Menghubungkan ke CCTV...")
 
 async def _generate_video_stream(camera: Camera, video_source: str, request: Request | None = None):
     exclusion_zones = CAMERA_EXCLUSION_ZONES.get(camera.id, [])
-    if not exclusion_zones and camera.name and "masjid agung" in camera.name.lower():
-        exclusion_zones = CAMERA_EXCLUSION_ZONES.get(4, [])
+    if not exclusion_zones and camera.name:
+        lower_name = camera.name.lower()
+        if "masjid agung" in lower_name:
+            exclusion_zones = CAMERA_EXCLUSION_ZONES.get(4, [])
+        elif "charitas" in lower_name:
+            exclusion_zones = CAMERA_EXCLUSION_ZONES.get(1, [])
 
     counting_line = camera.counting_line or [[0.1, 0.55], [0.9, 0.55]]
     hub = CameraStreamHub.get_hub()

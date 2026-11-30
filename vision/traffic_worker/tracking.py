@@ -197,6 +197,10 @@ def _is_plausible_vehicle_box(
 
 
 CAMERA_EXCLUSION_ZONES: dict[int, list[list[tuple[float, float]]]] = {
+    1: [
+        # Cam 1 (SP Charitas) - bottom-right static road barricade / tent
+        [(0.66, 0.62), (1.0, 0.62), (1.0, 1.0), (0.66, 1.0)],
+    ],
     4: [
         # Cam 4 (Masjid Agung) - bottom-left fountain monument & bright spotlights
         [(0.0, 0.45), (0.36, 0.65), (0.36, 1.0), (0.0, 1.0)],
@@ -368,6 +372,7 @@ class YoloByteTrackProcessor:
         self._reid_memory_seconds: float = 2.5
         self._stationary_memory_seconds: float = 15.0
         self._static_zones: list[tuple[list[float], float]] = []
+        self._prev_gray: Any = None
 
         # Path to custom tracker config
         custom_tracker = Path(__file__).parent / "bytetrack_custom.yaml"
@@ -386,7 +391,36 @@ class YoloByteTrackProcessor:
         self._next_id += 1
         return f"vehicle_{self._next_id}"
 
+    def _compute_box_pixel_motion(
+        self, curr_gray: Any, prev_gray: Any, box: list[float], fw: int, fh: int
+    ) -> float | None:
+        """Compute mean absolute pixel diff inside bounding box between consecutive frames.
+        Returns None when frames are not real numpy arrays (e.g. unit test mocks)."""
+        if curr_gray is None or prev_gray is None or curr_gray.shape != prev_gray.shape:
+            return None
+        gh, gw = curr_gray.shape[:2]
+        sx, sy = gw / max(1, fw), gh / max(1, fh)
+        x1 = max(0, min(gw - 1, int(box[0] * sx)))
+        y1 = max(0, min(gh - 1, int(box[1] * sy)))
+        x2 = max(x1 + 1, min(gw, int(box[2] * sx)))
+        y2 = max(y1 + 1, min(gh, int(box[3] * sy)))
+        diff = curr_gray[y1:y2, x1:x2].astype("float32") - prev_gray[y1:y2, x1:x2].astype("float32")
+        return float(abs(diff).mean())
+
     def process(self, frame: Any) -> list[Track]:
+        # Compute lightweight downscaled grayscale frame for real pixel-motion verification
+        curr_gray = None
+        prev_gray = getattr(self, "_prev_gray", None)
+        try:
+            import cv2
+            import numpy as np
+
+            if isinstance(frame, np.ndarray) and frame.ndim == 3 and frame.shape[0] >= 32:
+                curr_gray = cv2.cvtColor(cv2.resize(frame, (320, 180)), cv2.COLOR_BGR2GRAY)
+                self._prev_gray = curr_gray
+        except Exception:
+            curr_gray = None
+
         classes = sorted(set(VEHICLE_CLASSES.keys()) | {0})
         try:
             result = self.model.track(
@@ -595,6 +629,7 @@ class YoloByteTrackProcessor:
                 class_votes = Counter(prev_info.get("class_votes", {}))
                 first_seen = prev_info.get("first_seen", now)
                 first_center = prev_info.get("first_center", (new_cx, new_cy))
+                first_box = prev_info.get("first_box", box)
                 hits = prev_info.get("hits", 0) + 1
                 anchor_center = prev_info.get("anchor_center", (new_cx, new_cy))
                 anchor_time = prev_info.get("anchor_time", now)
@@ -605,16 +640,27 @@ class YoloByteTrackProcessor:
                 class_votes = Counter()
                 first_seen = now
                 first_center = (new_cx, new_cy)
+                first_box = box
                 hits = 1
                 anchor_center = (new_cx, new_cy)
                 anchor_time = now
                 prev_has_moved = False
 
+            bw = max(1.0, box[2] - box[0])
+            bh = max(1.0, box[3] - box[1])
+            min_move_disp = max(12.0, 0.22 * max(bw, bh))
             net_disp = math.hypot(new_cx - first_center[0], new_cy - first_center[1])
-            has_moved = prev_has_moved or (net_disp >= 10.0)
+            start_iou = _box_iou(box, first_box)
+            pixel_motion = self._compute_box_pixel_motion(curr_gray, prev_gray, box, fw, fh)
+            has_pixel_change = True if pixel_motion is None else (pixel_motion >= 4.0)
+
+            has_moved = prev_has_moved or (
+                net_disp >= min_move_disp and start_iou < 0.65 and has_pixel_change
+            )
             anchor_disp = math.hypot(new_cx - anchor_center[0], new_cy - anchor_center[1])
             speed = math.hypot(vx_sec, vy_sec)
-            if anchor_disp >= 10.0:
+            min_anchor_disp = max(10.0, 0.16 * max(bw, bh))
+            if anchor_disp >= min_anchor_disp and has_pixel_change:
                 anchor_center = (new_cx, new_cy)
                 anchor_time = now
 
@@ -631,8 +677,9 @@ class YoloByteTrackProcessor:
 
             is_stationary = bool(
                 (not has_moved and matches_static_zone)
-                or (hits >= 4 and not has_moved and net_disp < 10.0)
-                or ((now - anchor_time) >= 1.8 and anchor_disp < 12.0 and speed < 12.0)
+                or (hits >= 4 and not has_moved and net_disp < min_move_disp)
+                or ((now - anchor_time) >= 1.8 and anchor_disp < min_anchor_disp and speed < 14.0)
+                or (pixel_motion is not None and hits >= 3 and not has_moved and pixel_motion < 3.0)
             )
 
             if is_stationary and not has_moved:
@@ -656,6 +703,7 @@ class YoloByteTrackProcessor:
                 "class_votes": class_votes,
                 "first_seen": first_seen,
                 "first_center": first_center,
+                "first_box": first_box,
                 "hits": hits,
                 "has_moved": has_moved,
                 "anchor_center": anchor_center,
@@ -816,9 +864,12 @@ class LineCrossingCounter:
             self.previous_sides[track.tracker_id] = curr_side
             return None
 
+        bw = max(1.0, track.bounding_box[2] - track.bounding_box[0])
+        bh = max(1.0, track.bounding_box[3] - track.bounding_box[1])
+        min_net_disp = max(14.0, 0.22 * max(bw, bh))
         net_disp = math.hypot(curr_center[0] - first_center[0], curr_center[1] - first_center[1])
         step_disp = math.hypot(curr_center[0] - prev_center[0], curr_center[1] - prev_center[1])
-        if net_disp < 12.0 or step_disp < 2.0:
+        if net_disp < min_net_disp or step_disp < 2.0:
             # Keep previous_sides intact so tiny bbox jitter doesn't mask a real crossing later
             self.previous_centers[track.tracker_id] = curr_center
             return None

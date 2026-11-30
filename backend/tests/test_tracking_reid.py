@@ -348,4 +348,35 @@ def test_static_zone_suppresses_respawned_false_positive():
     assert respawned[0].is_stationary is True
 
 
+def test_large_static_barricade_with_box_jitter_never_marked_moved_or_counted():
+    import numpy as np
+
+    processor = _make_mock_processor()
+    processor._prev_gray = None
+    counter = LineCrossingCounter([[0.2, 0.78], [0.95, 0.78]])
+
+    # Identical static background frame (no pixel movement inside barricade area)
+    static_frame = np.full((360, 640, 3), 80, dtype=np.uint8)
+    # Draw static white barricade pattern at bottom-right
+    static_frame[235:335, 430:635] = 210
+
+    # YOLO box edges wobble by ~25px across frames on the 200px-wide static barricade
+    wobble_boxes = [
+        [430.0, 235.0, 590.0, 325.0],
+        [440.0, 240.0, 635.0, 338.0],
+        [435.0, 238.0, 620.0, 330.0],
+        [432.0, 236.0, 610.0, 328.0],
+    ]
+    last_tracks = []
+    for box in wobble_boxes:
+        processor.model.track.return_value = [MockResult([MockBox(box, 0.62, 7)], [2])]
+        last_tracks = processor.process(static_frame)
+        assert len(last_tracks) == 1
+        assert last_tracks[0].has_moved is False
+        assert counter.update(last_tracks[0], 640, 360) is None
+
+    assert last_tracks[0].is_stationary is True
+
+
+
 
