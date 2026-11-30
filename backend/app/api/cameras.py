@@ -204,7 +204,11 @@ def _annotate_frame(
     for track in tracks:
         if getattr(track, "is_stationary", False):
             continue
-        if getattr(track, "hits", 1) < 2 and track.confidence < 0.45:
+        # Draw confirmed moving vehicles immediately (even at night-time low conf),
+        # while suppressing unconfirmed static low-confidence blobs (curbs/poles/reflections)
+        if not getattr(track, "has_moved", False) and (
+            getattr(track, "hits", 1) < 2 or track.confidence < 0.38
+        ):
             continue
         try:
             b = track.bounding_box
@@ -647,7 +651,7 @@ class CameraStreamWorker:
 
         processor = YoloByteTrackProcessor(
             model_path=chosen_model,
-            confidence=0.24,
+            confidence=0.12,
             device="cpu",
             exclusion_zones=self.exclusion_zones,
         )
@@ -694,7 +698,7 @@ class CameraStreamWorker:
         latest_tracks: list[Track] = []
         last_frame_time = time.monotonic()
         last_inference_time = 0.0
-        min_inference_interval = float(os.getenv("STREAM_YOLO_INTERVAL", "0.12"))  # ~8 inferences/sec + velocity extrapolation for smooth 15 FPS playback
+        min_inference_interval = float(os.getenv("STREAM_YOLO_INTERVAL", "0.080"))  # ~12 inferences/sec on 15 FPS stream for responsive night motorcycle tracking
         last_read_seq = -1
         last_new_frame_time = time.monotonic()
 
@@ -774,6 +778,7 @@ class CameraStreamWorker:
                                     velocity=tr.velocity,
                                     is_stationary=tr.is_stationary,
                                     hits=tr.hits,
+                                    has_moved=tr.has_moved,
                                 )
                             )
                         else:
@@ -805,15 +810,21 @@ class CameraStreamWorker:
                 if now - last_metrics_refresh >= 30.0:
                     last_metrics_refresh = now
                     def _sync_metrics_bg(cam_id: int):
-                        nonlocal rolling_5m_total, rolling_5m_vpm
+                        nonlocal rolling_5m_total, rolling_5m_vpm, rolling_5m_counts
                         try:
                             with SessionLocal() as db_session:
                                 cam = db_session.get(Camera, cam_id)
                                 if cam:
                                     m = camera_metrics(db_session, cam)
-                                    if m.rolling_5_minute > 0:
-                                        rolling_5m_total = max(rolling_5m_total, m.rolling_5_minute)
-                                        rolling_5m_vpm = round(rolling_5m_total / 5.0, 1)
+                                    pending = Counter(window_counts)
+                                    rolling_5m_counts = Counter({
+                                        "motorcycle": m.motorcycle_count + pending["motorcycle"],
+                                        "car": m.car_count + pending["car"],
+                                        "bus": m.bus_count + pending["bus"],
+                                        "truck": m.truck_count + pending["truck"],
+                                    })
+                                    rolling_5m_total = m.rolling_5_minute + sum(pending.values())
+                                    rolling_5m_vpm = round(rolling_5m_total / 5.0, 1)
                         except Exception:
                             pass
                     threading.Thread(

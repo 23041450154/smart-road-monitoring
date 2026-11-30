@@ -299,18 +299,28 @@ def test_implausible_and_low_conf_night_false_positives_filtered():
     tiny_pole = MockBox([600.0, 90.0, 608.0, 120.0], 0.45, 2)
     # 2. Thin horizontal striped median curb (#9 style): 90x12 (aspect > 4.5)
     thin_curb = MockBox([240.0, 160.0, 330.0, 172.0], 0.40, 2)
-    # 3. Low-confidence night reflection car (conf=0.21 < 0.28)
-    low_conf_car = MockBox([100.0, 200.0, 160.0, 240.0], 0.21, 2)
-    # 4. Valid distant motorcycle (conf=0.25 >= 0.22, size 18x26)
-    valid_moto = MockBox([350.0, 180.0, 368.0, 206.0], 0.25, 3)
+    # 3. Ultra-low-confidence night noise car (conf=0.11 < 0.15)
+    noise_car = MockBox([100.0, 200.0, 160.0, 240.0], 0.11, 2)
+    # 4. Valid night-time motorcycle (conf=0.16 >= 0.12, size 18x26)
+    valid_moto = MockBox([350.0, 180.0, 368.0, 206.0], 0.16, 3)
 
     processor.model.track.return_value = [
-        MockResult([tiny_pole, thin_curb, low_conf_car, valid_moto], [1, 2, 3, 4])
+        MockResult([tiny_pole, thin_curb, noise_car, valid_moto], [1, 2, 3, 4])
     ]
     tracks = processor.process(frame_dummy)
     assert len(tracks) == 1
     assert tracks[0].vehicle_type == "motorcycle"
     assert tracks[0].tracker_id == "vehicle_4"
+    assert tracks[0].has_moved is False
+
+    # Frame 2: Motorcycle moves 14px -> immediately confirmed as has_moved=True even at low night conf!
+    moved_moto = MockBox([364.0, 180.0, 382.0, 206.0], 0.15, 3)
+    processor.model.track.return_value = [MockResult([moved_moto], [4])]
+    tracks2 = processor.process(frame_dummy)
+    assert len(tracks2) == 1
+    assert tracks2[0].tracker_id == "vehicle_4"
+    assert tracks2[0].has_moved is True
+    assert tracks2[0].is_stationary is False
 
 
 def test_static_zone_suppresses_respawned_false_positive():

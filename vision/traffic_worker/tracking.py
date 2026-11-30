@@ -21,6 +21,7 @@ class Track:
     velocity: tuple[float, float] = (0.0, 0.0)
     is_stationary: bool = False
     hits: int = 1
+    has_moved: bool = False
 
     @property
     def center(self) -> tuple[float, float]:
@@ -167,13 +168,14 @@ def _is_plausible_vehicle_box(
     frame_w: int = 640,
     frame_h: int = 360,
 ) -> bool:
-    """Filter out physically implausible detections (tiny poles/signs, thin curbs, night-time glitches)."""
+    """Filter out physically implausible detections (tiny poles/signs, thin curbs, extreme glitches)
+    while retaining low-confidence night-time motorcycles/cars for motion-gated tracking."""
     bw = box[2] - box[0]
     bh = box[3] - box[1]
     if bw < 10.0 or bh < 10.0:
         return False
     area = bw * bh
-    if area < 120.0:
+    if area < 100.0:
         return False
     if frame_w > 0 and frame_h > 0 and area > 0.55 * frame_w * frame_h:
         return False
@@ -182,13 +184,14 @@ def _is_plausible_vehicle_box(
     if aspect < 0.22 or aspect > 4.5:
         return False
 
-    # Class-specific confidence floors to suppress low-light / reflection false positives
+    # Permissive ingestion floors so ByteTrack tracks dark/distant moving vehicles;
+    # static false positives are suppressed downstream via motion gating & static zones.
     if cls_id in (1, 3):  # bicycle / motorcycle
-        min_conf = 0.22
+        min_conf = 0.12
     elif cls_id in (5, 7):  # bus / truck
-        min_conf = 0.34 if area < 450.0 else 0.30
+        min_conf = 0.24 if area < 450.0 else 0.18
     else:  # car (cls == 2)
-        min_conf = 0.34 if area < 450.0 else 0.28
+        min_conf = 0.20 if area < 450.0 else 0.15
 
     return conf >= min_conf
 
@@ -325,7 +328,7 @@ class YoloByteTrackProcessor:
     def __init__(
         self,
         model_path: str,
-        confidence: float = 0.24,
+        confidence: float = 0.12,
         device: str = "cpu",
         exclusion_zones: list[list[tuple[float, float]]] | None = None,
     ) -> None:
@@ -413,8 +416,8 @@ class YoloByteTrackProcessor:
                 tinfo["missed_count"] = missed
                 if (
                     not tinfo.get("is_stationary", False)
-                    and missed <= 4
-                    and (now - tinfo["last_seen"]) < 0.60
+                    and missed <= (5 if tinfo.get("has_moved", False) else 3)
+                    and (now - tinfo["last_seen"]) < (0.70 if tinfo.get("has_moved", False) else 0.50)
                 ):
                     tracks.append(
                         Track(
@@ -424,6 +427,8 @@ class YoloByteTrackProcessor:
                             bounding_box=tinfo["box"],
                             velocity=(0.0, 0.0),
                             is_stationary=False,
+                            hits=tinfo.get("hits", 1),
+                            has_moved=bool(tinfo.get("has_moved", False)),
                         )
                     )
             self._active_tracks = {
@@ -606,10 +611,10 @@ class YoloByteTrackProcessor:
                 prev_has_moved = False
 
             net_disp = math.hypot(new_cx - first_center[0], new_cy - first_center[1])
-            has_moved = prev_has_moved or (net_disp >= 14.0)
+            has_moved = prev_has_moved or (net_disp >= 10.0)
             anchor_disp = math.hypot(new_cx - anchor_center[0], new_cy - anchor_center[1])
             speed = math.hypot(vx_sec, vy_sec)
-            if anchor_disp >= 12.0:
+            if anchor_disp >= 10.0:
                 anchor_center = (new_cx, new_cy)
                 anchor_time = now
 
@@ -667,6 +672,7 @@ class YoloByteTrackProcessor:
                     velocity=(vx_step, vy_step),
                     is_stationary=is_stationary,
                     hits=hits,
+                    has_moved=has_moved,
                 )
             )
 
@@ -693,8 +699,8 @@ class YoloByteTrackProcessor:
             tinfo["missed_count"] = missed
             if (
                 not tinfo.get("is_stationary", False)
-                and missed <= 4
-                and (now - tinfo["last_seen"]) < 0.60
+                and missed <= (5 if tinfo.get("has_moved", False) else 3)
+                and (now - tinfo["last_seen"]) < (0.70 if tinfo.get("has_moved", False) else 0.50)
             ):
                 tracks.append(
                     Track(
@@ -704,6 +710,8 @@ class YoloByteTrackProcessor:
                         bounding_box=tbox,
                         velocity=(0.0, 0.0),
                         is_stationary=False,
+                        hits=tinfo.get("hits", 1),
+                        has_moved=bool(tinfo.get("has_moved", False)),
                     )
                 )
 
