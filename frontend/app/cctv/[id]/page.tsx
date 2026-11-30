@@ -19,7 +19,7 @@ import {
 } from "recharts";
 import { EmptyState, ErrorState, StatusBadge, TrendView } from "@/components/ui";
 import { MapPanel } from "@/components/map-panel";
-import { fetcher, getApiUrl } from "@/lib/api";
+import { fetcher, getStreamUrl } from "@/lib/api";
 import type {
   Camera,
   HourlyProfileItem,
@@ -248,7 +248,7 @@ export default function CameraDetailPage() {
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
-              src={`${getApiUrl()}/api/cameras/${camera.id}/stream/video?v=${streamKey}`}
+              src={`${getStreamUrl()}/api/cameras/${camera.id}/stream/video?v=${streamKey}`}
               alt={`Live stream ${cleanCameraName(camera.name)}`}
               width={640}
               height={360}

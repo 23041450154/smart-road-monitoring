@@ -313,7 +313,7 @@ class ThreadedCameraReader:
         self.is_fallback: bool = False
         self.running = True
         self.lock = threading.Lock()
-        self._queue: queue.Queue[tuple[np.ndarray, int]] = queue.Queue(maxsize=30)
+        self._queue: queue.Queue[tuple[np.ndarray, int]] = queue.Queue(maxsize=45)
         self._primed: bool = False
         self._proc: subprocess.Popen | None = None
         self.thread = threading.Thread(
@@ -351,9 +351,8 @@ class ThreadedCameraReader:
                 "ffmpeg",
                 "-loglevel", "error",
                 "-user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-                "-fflags", "nobuffer",
-                "-flags", "low_delay",
-                "-live_start_index", "-2",
+                "-live_start_index", "-3",
+                "-re",
                 "-http_persistent", "1",
                 "-http_multiple", "1",
                 "-reconnect", "1",
@@ -534,7 +533,7 @@ class ThreadedCameraReader:
     def read(self, timeout: float = 0.050) -> tuple[np.ndarray | None, int]:
         if not self._primed:
             start_w = time.monotonic()
-            while self._queue.qsize() < 5 and (time.monotonic() - start_w < 0.6) and self.running:
+            while self._queue.qsize() < 6 and (time.monotonic() - start_w < 2.5) and self.running:
                 time.sleep(0.02)
             self._primed = True
         try:
@@ -549,7 +548,7 @@ class ThreadedCameraReader:
         self.running = False
         if self._proc:
             try:
-                self._proc.terminate()
+                self._proc.kill()
             except Exception:
                 pass
         if self.thread and self.thread.is_alive() and threading.current_thread() != self.thread:
@@ -673,7 +672,7 @@ class CameraStreamWorker:
         latest_tracks: list[Track] = []
         last_frame_time = time.monotonic()
         last_inference_time = 0.0
-        min_inference_interval = float(os.getenv("STREAM_YOLO_INTERVAL", "0.10"))  # ~10 inferences/sec + velocity extrapolation for 25 FPS smoothness
+        min_inference_interval = float(os.getenv("STREAM_YOLO_INTERVAL", "0.12"))  # ~8 inferences/sec + velocity extrapolation for smooth 15 FPS playback
         last_read_seq = -1
 
         try:
@@ -744,6 +743,7 @@ class CameraStreamWorker:
                                     bounding_box=nb,
                                     velocity=tr.velocity,
                                     is_stationary=tr.is_stationary,
+                                    hits=tr.hits,
                                 )
                             )
                         else:
@@ -816,14 +816,17 @@ class CameraStreamWorker:
                 except Exception as exc:
                     logging.getLogger("traffic-worker").warning("Error annotating/encoding frame: %s", exc)
 
-                # Adaptive jitter pacing: match 25 FPS native HLS cadence (40ms) with zero frame drops
+                # Adaptive jitter pacing: lock onto native 15 FPS Palembang HLS (66.7ms) without starving
+                # between 6.67s segments, while still draining smoothly if a 25 FPS source is played.
                 qsize = reader._queue.qsize()
-                if qsize > 10:
-                    target_interval = 0.035  # gently drain surplus frames
-                elif qsize < 3:
-                    target_interval = 0.044  # gently protect queue from starvation
+                if qsize > 25:
+                    target_interval = 0.040  # drain 25 FPS / surplus buffer smoothly
+                elif qsize > 15:
+                    target_interval = 0.060  # gently trim latency
+                elif qsize < 4:
+                    target_interval = 0.072  # protect buffer from starvation
                 else:
-                    target_interval = 0.040  # 25.0 FPS native smooth playback
+                    target_interval = 0.0667  # steady 15.0 FPS matching Palembang CCTV native rate
 
                 elapsed = time.monotonic() - loop_start
                 if elapsed < target_interval:

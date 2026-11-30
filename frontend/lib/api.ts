@@ -8,6 +8,15 @@ export function getApiUrl(): string {
   return process.env.NEXT_PUBLIC_API_URL || "https://api.lajusmart.app";
 }
 
+export function getStreamUrl(): string {
+  if (typeof window !== "undefined") {
+    if (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") {
+      return process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+    }
+  }
+  return process.env.NEXT_PUBLIC_STREAM_URL || process.env.NEXT_PUBLIC_API_URL || "https://api.lajusmart.app";
+}
+
 export const API_URL = "";
 
 export function getAuthToken(): string | null {
