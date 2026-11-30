@@ -351,12 +351,14 @@ class ThreadedCameraReader:
                 "ffmpeg",
                 "-loglevel", "error",
                 "-user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+                "-rw_timeout", "8000000",
                 "-live_start_index", "-3",
                 "-re",
                 "-http_persistent", "1",
                 "-http_multiple", "1",
                 "-reconnect", "1",
                 "-reconnect_streamed", "1",
+                "-reconnect_on_network_error", "1",
                 "-reconnect_delay_max", "2",
                 "-i", self.source,
                 "-an",
@@ -544,6 +546,15 @@ class ThreadedCameraReader:
                     return self.frame.copy(), self.frame_seq
                 return None, 0
 
+    def restart_ffmpeg(self) -> None:
+        """Force-kill a stalled FFmpeg subprocess so _ffmpeg_loop reconnects cleanly."""
+        proc = self._proc
+        if proc is not None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
     def stop(self) -> None:
         self.running = False
         if self._proc:
@@ -647,25 +658,36 @@ class CameraStreamWorker:
         last_db_save = time.monotonic()
         last_metrics_refresh = time.monotonic()
 
-        # Initialize rolling 5-minute accumulation metrics from DB
+        # Initialize rolling 5-minute accumulation metrics from DB in background so stream starts immediately
         rolling_5m_total = 0
         rolling_5m_vpm = 0.0
         rolling_5m_counts: Counter[str] = Counter()
-        try:
-            with SessionLocal() as db_session:
-                cam = db_session.get(Camera, self.camera_id)
-                if cam:
-                    m = camera_metrics(db_session, cam)
-                    rolling_5m_total = m.rolling_5_minute
-                    rolling_5m_vpm = m.vehicles_per_minute
-                    rolling_5m_counts = Counter({
-                        "motorcycle": m.motorcycle_count,
-                        "car": m.car_count,
-                        "bus": m.bus_count,
-                        "truck": m.truck_count,
-                    })
-        except Exception:
-            pass
+
+        def _init_metrics_bg(cam_id: int) -> None:
+            nonlocal rolling_5m_total, rolling_5m_vpm
+            try:
+                with SessionLocal() as db_session:
+                    cam = db_session.get(Camera, cam_id)
+                    if cam:
+                        m = camera_metrics(db_session, cam)
+                        if m.rolling_5_minute > 0:
+                            rolling_5m_total = max(rolling_5m_total, m.rolling_5_minute)
+                            rolling_5m_vpm = round(rolling_5m_total / 5.0, 1)
+                            rolling_5m_counts.update({
+                                "motorcycle": m.motorcycle_count,
+                                "car": m.car_count,
+                                "bus": m.bus_count,
+                                "truck": m.truck_count,
+                            })
+            except Exception:
+                pass
+
+        threading.Thread(
+            target=_init_metrics_bg,
+            args=(self.camera_id,),
+            daemon=True,
+            name=f"InitMetrics-{self.camera_id}",
+        ).start()
 
         executor = ThreadPoolExecutor(max_workers=1)
         future = None
@@ -674,6 +696,7 @@ class CameraStreamWorker:
         last_inference_time = 0.0
         min_inference_interval = float(os.getenv("STREAM_YOLO_INTERVAL", "0.12"))  # ~8 inferences/sec + velocity extrapolation for smooth 15 FPS playback
         last_read_seq = -1
+        last_new_frame_time = time.monotonic()
 
         try:
             while self.running:
@@ -683,12 +706,19 @@ class CameraStreamWorker:
 
                 loop_start = time.monotonic()
                 frame, seq = reader.read(timeout=0.040)
-                if frame is None:
-                    continue
-                if seq == last_read_seq:
-                    time.sleep(0.005)
+                if frame is None or seq == last_read_seq:
+                    # Stall watchdog: if FFmpeg hangs silently for >10s with no new frames, force reconnect
+                    if is_live and (time.monotonic() - last_new_frame_time > 10.0):
+                        logging.getLogger("traffic-worker").warning(
+                            "Stream stall >10s on cam %d, restarting FFmpeg reader...",
+                            self.camera_id,
+                        )
+                        reader.restart_ffmpeg()
+                        last_new_frame_time = time.monotonic()
+                    time.sleep(0.010)
                     continue
                 last_read_seq = seq
+                last_new_frame_time = time.monotonic()
 
                 h, w = frame.shape[:2]
                 target_w = 640
@@ -897,7 +927,7 @@ def _create_placeholder_jpeg(text: str = "Menghubungkan ke CCTV...") -> bytes:
 LOADING_JPEG = _create_placeholder_jpeg("Menghubungkan ke CCTV...")
 
 
-async def _generate_video_stream(camera: Camera, video_source: str):
+async def _generate_video_stream(camera: Camera, video_source: str, request: Request | None = None):
     exclusion_zones = CAMERA_EXCLUSION_ZONES.get(camera.id, [])
     if not exclusion_zones and camera.name and "masjid agung" in camera.name.lower():
         exclusion_zones = CAMERA_EXCLUSION_ZONES.get(4, [])
@@ -927,6 +957,11 @@ async def _generate_video_stream(camera: Camera, video_source: str):
         last_sent_time = time.monotonic()
 
         while True:
+            if request is not None and await request.is_disconnected():
+                break
+            if not worker.is_healthy():
+                break
+
             now = time.monotonic()
             current_fid = worker.frame_id
             latest_bytes = worker.latest_jpeg
@@ -971,7 +1006,7 @@ def stream_video(camera_id: int, request: Request, db: Session = Depends(get_db)
             raise HTTPException(status_code=404, detail="Video sample not found")
         video_source = str(video_path)
     return StreamingResponse(
-        _generate_video_stream(camera, video_source),
+        _generate_video_stream(camera, video_source, request),
         media_type="multipart/x-mixed-replace; boundary=frame",
         headers={
             "Cache-Control": "no-cache, no-store, must-revalidate, pre-check=0, post-check=0, max-age=0",
