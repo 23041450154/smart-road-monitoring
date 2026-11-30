@@ -393,8 +393,8 @@ class YoloByteTrackProcessor:
 
     def _compute_box_pixel_motion(
         self, curr_gray: Any, prev_gray: Any, box: list[float], fw: int, fh: int
-    ) -> float | None:
-        """Compute mean absolute pixel diff inside bounding box between consecutive frames.
+    ) -> tuple[float, float] | None:
+        """Compute (mean_abs_diff, frac_pixels_changed>=12) inside bounding box between consecutive frames.
         Returns None when frames are not real numpy arrays (e.g. unit test mocks)."""
         if curr_gray is None or prev_gray is None or curr_gray.shape != prev_gray.shape:
             return None
@@ -404,8 +404,8 @@ class YoloByteTrackProcessor:
         y1 = max(0, min(gh - 1, int(box[1] * sy)))
         x2 = max(x1 + 1, min(gw, int(box[2] * sx)))
         y2 = max(y1 + 1, min(gh, int(box[3] * sy)))
-        diff = curr_gray[y1:y2, x1:x2].astype("float32") - prev_gray[y1:y2, x1:x2].astype("float32")
-        return float(abs(diff).mean())
+        diff = abs(curr_gray[y1:y2, x1:x2].astype("float32") - prev_gray[y1:y2, x1:x2].astype("float32"))
+        return float(diff.mean()), float((diff >= 12.0).mean())
 
     def process(self, frame: Any) -> list[Track]:
         # Compute lightweight downscaled grayscale frame for real pixel-motion verification
@@ -651,16 +651,28 @@ class YoloByteTrackProcessor:
             min_move_disp = max(12.0, 0.22 * max(bw, bh))
             net_disp = math.hypot(new_cx - first_center[0], new_cy - first_center[1])
             start_iou = _box_iou(box, first_box)
-            pixel_motion = self._compute_box_pixel_motion(curr_gray, prev_gray, box, fw, fh)
-            has_pixel_change = True if pixel_motion is None else (pixel_motion >= 4.0)
+            motion_stats = self._compute_box_pixel_motion(curr_gray, prev_gray, box, fw, fh)
 
-            has_moved = prev_has_moved or (
-                net_disp >= min_move_disp and start_iou < 0.65 and has_pixel_change
-            )
+            if motion_stats is not None:
+                mean_diff, edge_frac = motion_stats
+                # Real moving vehicles exhibit strong live pixel change immediately (mean>=3.2, >=6% edge pixels),
+                # whereas static barricades/parked cars/curbs stay near mean~0.4 and edge_frac~0.000.
+                instant_pixel_motion = mean_diff >= 3.2 and edge_frac >= 0.06
+                has_pixel_change = mean_diff >= 1.5 and edge_frac >= 0.02
+                has_moved = prev_has_moved or instant_pixel_motion or (
+                    net_disp >= max(10.0, 0.16 * max(bw, bh)) and start_iou < 0.72 and has_pixel_change
+                )
+            else:
+                mean_diff, edge_frac = None, None
+                has_pixel_change = True
+                has_moved = prev_has_moved or (net_disp >= min_move_disp and start_iou < 0.65)
+
             anchor_disp = math.hypot(new_cx - anchor_center[0], new_cy - anchor_center[1])
             speed = math.hypot(vx_sec, vy_sec)
             min_anchor_disp = max(10.0, 0.16 * max(bw, bh))
-            if anchor_disp >= min_anchor_disp and has_pixel_change:
+            if (anchor_disp >= min_anchor_disp and has_pixel_change) or (
+                mean_diff is not None and edge_frac is not None and mean_diff >= 3.2 and edge_frac >= 0.06
+            ):
                 anchor_center = (new_cx, new_cy)
                 anchor_time = now
 
@@ -679,7 +691,7 @@ class YoloByteTrackProcessor:
                 (not has_moved and matches_static_zone)
                 or (hits >= 4 and not has_moved and net_disp < min_move_disp)
                 or ((now - anchor_time) >= 1.8 and anchor_disp < min_anchor_disp and speed < 14.0)
-                or (pixel_motion is not None and hits >= 3 and not has_moved and pixel_motion < 3.0)
+                or (mean_diff is not None and hits >= 3 and not has_moved and mean_diff < 1.5)
             )
 
             if is_stationary and not has_moved:
