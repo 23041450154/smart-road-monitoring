@@ -539,7 +539,7 @@ class ThreadedCameraReader:
     def read(self, timeout: float = 0.050) -> tuple[np.ndarray | None, int]:
         if not self._primed:
             start_w = time.monotonic()
-            while self._queue.qsize() < 6 and (time.monotonic() - start_w < 2.5) and self.running:
+            while self._queue.qsize() < 8 and (time.monotonic() - start_w < 2.5) and self.running:
                 time.sleep(0.02)
             self._primed = True
         try:
@@ -846,8 +846,8 @@ class CameraStreamWorker:
                         is_fallback=reader.is_fallback,
                     )
 
-                    # 3. High-speed JPEG encoding (Quality 50 for low latency and lightweight frame delivery)
-                    ret, buf = cv2.imencode(".jpg", frame_small, [cv2.IMWRITE_JPEG_QUALITY, 50])
+                    # 3. High-speed JPEG encoding (Quality 40 cuts ~25% TCP packet count per frame to minimize micro-stalls)
+                    ret, buf = cv2.imencode(".jpg", frame_small, [cv2.IMWRITE_JPEG_QUALITY, 40])
                     if ret:
                         frame_bytes = buf.tobytes()
                         with self.condition:
@@ -862,9 +862,9 @@ class CameraStreamWorker:
                 qsize = reader._queue.qsize()
                 if qsize > 25:
                     target_interval = 0.040  # drain 25 FPS / surplus buffer smoothly
-                elif qsize > 15:
+                elif qsize > 18:
                     target_interval = 0.060  # gently trim latency
-                elif qsize < 4:
+                elif qsize < 6:
                     target_interval = 0.072  # protect buffer from starvation
                 else:
                     target_interval = 0.0667  # steady 15.0 FPS matching Palembang CCTV native rate
