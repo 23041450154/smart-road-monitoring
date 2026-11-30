@@ -1,6 +1,7 @@
 "use client";
 
-import { Activity, ArrowRight, Compass, Gauge, MapPin, Maximize2, Plus, Search, X } from "lucide-react";
+import { Activity, ArrowRight, Gauge, LayoutGrid, Map as MapIcon, MapPin, Maximize2, Plus, Radio, Search, X } from "lucide-react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import useSWR from "swr";
@@ -9,6 +10,20 @@ import { fetcher, mutateApi } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import type { Camera, TrafficCurrent, TrafficStatus } from "@/lib/types";
 import { cleanCameraName, cn, fiveMinuteWindowLabel } from "@/lib/utils";
+
+const PalembangCctvMap = dynamic(
+  () => import("@/components/map/PalembangCctvMap"),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="flex h-[calc(100vh-11.5rem)] min-h-[540px] w-full flex-col items-center justify-center rounded-xl border border-slate-200 bg-[#002060] text-white">
+        <div className="size-10 animate-spin rounded-full border-4 border-white/15 border-t-sky-400" />
+        <p className="mt-4 text-sm font-semibold text-blue-100">Memuat peta kamera CCTV...</p>
+        <p className="mt-1 text-xs text-blue-200/70">LAJU Palembang — Pemantauan Lalu Lintas</p>
+      </div>
+    ),
+  },
+);
 
 function useDebounce<T>(value: T, delay: number = 250): T {
   const [debouncedValue, setDebouncedValue] = useState<T>(value);
@@ -160,11 +175,16 @@ function CameraCard({
 export default function CctvPage() {
   const { role } = useAuth();
   const isAdmin = role === "admin";
+  const [viewMode, setViewMode] = useState<"map" | "grid">("map");
   const [adding, setAdding] = useState(false);
   const [message, setMessage] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<FilterStatus>("ALL");
   const debouncedQuery = useDebounce(searchQuery, 250);
+
+  function switchViewMode(next: "map" | "grid") {
+    setViewMode(next);
+  }
 
   const { data: cameras, error, mutate } = useSWR<Camera[]>("/api/cameras", fetcher, {
     refreshInterval: 20_000,
@@ -252,36 +272,81 @@ export default function CctvPage() {
   }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between border-b border-slate-200 pb-5">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            Jaringan Kamera CCTV Palembang
-          </h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Pilih titik kamera untuk memantau siaran langsung, volume kendaraan 5 menit, dan pola kepadatan per jam.
-          </p>
+    <div className="space-y-4">
+      {/* Palembang Civic Navy Header Bar with Map / Grid Switch */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between rounded-xl bg-[#003087] px-4 py-3.5 sm:px-5 text-white shadow-xs">
+        <div className="flex items-center gap-3 min-w-0">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src="/logo.svg"
+            alt="LAJU Palembang"
+            width={36}
+            height={36}
+            className="size-9 shrink-0 rounded-lg bg-white/95 p-1 object-contain"
+          />
+          <div className="min-w-0">
+            <h1 className="text-base sm:text-lg font-bold tracking-tight text-white leading-tight truncate">
+              LAJU — CCTV Kota Palembang
+            </h1>
+            <p className="text-[11px] sm:text-xs text-blue-100 truncate">
+              Pemantauan Lalu Lintas &amp; Siaran Langsung Kamera CCTV
+            </p>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2 self-start sm:self-auto">
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <span className="hidden md:inline-flex items-center gap-1.5 rounded-full border border-emerald-400/40 bg-emerald-500/15 px-3 py-1 text-[11px] font-semibold text-emerald-200 tabular">
+            <Radio size={12} className="text-emerald-300" aria-hidden="true" />
+            <span>{cameras?.length ?? 0} LIVE</span>
+          </span>
+
+          {/* Mode Switch Button: Peta CCTV (CCTV Palembang) <-> Daftar Kartu (Menu Sekarang) */}
+          <div
+            role="group"
+            aria-label="Pilih tampilan dashboard CCTV"
+            className="inline-flex items-center rounded-lg bg-[#002060] p-1 border border-white/15"
+          >
+            <button
+              type="button"
+              aria-pressed={viewMode === "map"}
+              onClick={() => switchViewMode("map")}
+              className={cn(
+                "inline-flex min-h-[34px] items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors",
+                viewMode === "map"
+                  ? "bg-white text-[#003087] shadow-2xs"
+                  : "text-blue-100 hover:bg-white/10 hover:text-white",
+              )}
+            >
+              <MapIcon size={14} aria-hidden="true" />
+              <span>Peta CCTV</span>
+            </button>
+            <button
+              type="button"
+              aria-pressed={viewMode === "grid"}
+              onClick={() => switchViewMode("grid")}
+              className={cn(
+                "inline-flex min-h-[34px] items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors",
+                viewMode === "grid"
+                  ? "bg-white text-[#003087] shadow-2xs"
+                  : "text-blue-100 hover:bg-white/10 hover:text-white",
+              )}
+            >
+              <LayoutGrid size={14} aria-hidden="true" />
+              <span>Daftar Kartu</span>
+            </button>
+          </div>
+
           {isAdmin && (
             <button
               type="button"
               onClick={() => setAdding((v) => !v)}
               aria-expanded={adding}
-              className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-blue-700 transition-colors"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-white/25 bg-white/10 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/20 transition-colors"
             >
               <Plus size={14} aria-hidden="true" />
               <span>{adding ? "Tutup Form" : "Tambah CCTV"}</span>
             </button>
           )}
-          <Link
-            href="/map"
-            className="inline-flex min-h-[44px] sm:min-h-[38px] items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-blue-700 transition-colors"
-          >
-            <Compass size={14} aria-hidden="true" />
-            <span>Peta Spasial</span>
-          </Link>
         </div>
       </div>
 
@@ -404,103 +469,117 @@ export default function CctvPage() {
         </form>
       )}
 
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div
-          role="group"
-          aria-label="Filter status lalu lintas"
-          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white p-1 overflow-x-auto"
-        >
-          {(
-            [
-              { key: "ALL", label: `Semua (${statusCounts.ALL})`, activeClass: "bg-slate-900 text-white" },
-              { key: "LANCAR", label: `Lancar (${statusCounts.LANCAR})`, activeClass: "bg-emerald-700 text-white" },
-              ...(statusCounts.SEDANG > 0
-                ? [{ key: "SEDANG" as const, label: `Sedang (${statusCounts.SEDANG})`, activeClass: "bg-amber-700 text-white" }]
-                : []),
-              { key: "PADAT", label: `Padat (${statusCounts.PADAT})`, activeClass: "bg-orange-700 text-white" },
-              { key: "MACET", label: `Macet (${statusCounts.MACET})`, activeClass: "bg-rose-700 text-white" },
-            ] as const
-          ).map((tab) => (
-            <button
-              key={tab.key}
-              type="button"
-              aria-pressed={statusFilter === tab.key}
-              onClick={() => setStatusFilter(tab.key)}
-              className={cn(
-                "min-h-[38px] sm:min-h-[32px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors shrink-0",
-                statusFilter === tab.key
-                  ? tab.activeClass
-                  : "text-slate-700 hover:bg-slate-100 hover:text-slate-900",
-              )}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="relative w-full sm:w-64">
-          <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3 text-slate-600">
-            <Search size={14} aria-hidden="true" />
-          </div>
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            aria-label="Filter kamera atau jalan"
-            placeholder="Cari kamera atau jalan..."
-            className="h-11 sm:h-9 w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-9 text-xs text-slate-900 placeholder:text-slate-600 focus:border-blue-600"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery("")}
-              aria-label="Hapus pencarian"
-              className="absolute inset-y-0 right-0 flex min-w-[36px] items-center justify-center text-slate-600 hover:text-slate-900"
-            >
-              <X size={13} aria-hidden="true" />
-            </button>
-          )}
-        </div>
-      </div>
-
       {!cameras && error ? (
         <ErrorState onRetry={() => mutate()} />
       ) : !cameras ? (
         <LoadingCards count={4} />
-      ) : filteredCameras.length === 0 ? (
-        <div className="rounded-lg border border-dashed border-slate-300 bg-white py-12 text-center">
-          <p className="text-sm font-semibold text-slate-900">
-            Tidak Ada Titik CCTV Ditemukan
-          </p>
-          <p className="mt-1 text-xs text-slate-600 max-w-sm mx-auto">
-            {searchQuery
-              ? `Tidak ditemukan kamera dengan kata kunci "${searchQuery}".`
-              : "Tidak ada kamera yang cocok dengan filter status terpilih."}
-          </p>
-          <button
-            type="button"
-            onClick={() => {
-              setSearchQuery("");
-              setStatusFilter("ALL");
-            }}
-            className="mt-4 inline-flex items-center rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-          >
-            Reset Filter
-          </button>
-        </div>
+      ) : viewMode === "map" ? (
+        <PalembangCctvMap
+          cameras={filteredCameras}
+          traffic={traffic ?? []}
+          searchQuery={searchQuery}
+          onSearchChange={setSearchQuery}
+          statusFilter={statusFilter}
+          onStatusFilterChange={setStatusFilter}
+          statusCounts={statusCounts}
+        />
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-          {filteredCameras.map((camera) => {
-            const current = traffic?.find((item) => item.camera_id === camera.id);
-            return (
-              <CameraCard
-                key={camera.id}
-                camera={camera}
-                trafficItem={current}
+        <>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div
+              role="group"
+              aria-label="Filter status lalu lintas"
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white p-1 overflow-x-auto"
+            >
+              {(
+                [
+                  { key: "ALL", label: `Semua (${statusCounts.ALL})`, activeClass: "bg-slate-900 text-white" },
+                  { key: "LANCAR", label: `Lancar (${statusCounts.LANCAR})`, activeClass: "bg-emerald-700 text-white" },
+                  ...(statusCounts.SEDANG > 0
+                    ? [{ key: "SEDANG" as const, label: `Sedang (${statusCounts.SEDANG})`, activeClass: "bg-amber-700 text-white" }]
+                    : []),
+                  { key: "PADAT", label: `Padat (${statusCounts.PADAT})`, activeClass: "bg-orange-700 text-white" },
+                  { key: "MACET", label: `Macet (${statusCounts.MACET})`, activeClass: "bg-rose-700 text-white" },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  aria-pressed={statusFilter === tab.key}
+                  onClick={() => setStatusFilter(tab.key)}
+                  className={cn(
+                    "min-h-[38px] sm:min-h-[32px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors shrink-0",
+                    statusFilter === tab.key
+                      ? tab.activeClass
+                      : "text-slate-700 hover:bg-slate-100 hover:text-slate-900",
+                  )}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative w-full sm:w-64">
+              <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3 text-slate-600">
+                <Search size={14} aria-hidden="true" />
+              </div>
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                aria-label="Filter kamera atau jalan"
+                placeholder="Cari kamera atau jalan..."
+                className="h-11 sm:h-9 w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-9 text-xs text-slate-900 placeholder:text-slate-600 focus:border-blue-600"
               />
-            );
-          })}
-        </div>
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery("")}
+                  aria-label="Hapus pencarian"
+                  className="absolute inset-y-0 right-0 flex min-w-[36px] items-center justify-center text-slate-600 hover:text-slate-900"
+                >
+                  <X size={13} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {filteredCameras.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-slate-300 bg-white py-12 text-center">
+              <p className="text-sm font-semibold text-slate-900">
+                Tidak Ada Titik CCTV Ditemukan
+              </p>
+              <p className="mt-1 text-xs text-slate-600 max-w-sm mx-auto">
+                {searchQuery
+                  ? `Tidak ditemukan kamera dengan kata kunci "${searchQuery}".`
+                  : "Tidak ada kamera yang cocok dengan filter status terpilih."}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery("");
+                  setStatusFilter("ALL");
+                }}
+                className="mt-4 inline-flex items-center rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                Reset Filter
+              </button>
+            </div>
+          ) : (
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+              {filteredCameras.map((camera) => {
+                const current = traffic?.find((item) => item.camera_id === camera.id);
+                return (
+                  <CameraCard
+                    key={camera.id}
+                    camera={camera}
+                    trafficItem={current}
+                  />
+                );
+              })}
+            </div>
+          )}
+        </>
       )}
     </div>
   );

@@ -41,3 +41,4 @@ predictions/
 *.mp4
 .DS_Store
 .mcp.json
+vps-backup/
