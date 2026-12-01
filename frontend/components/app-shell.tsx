@@ -4,6 +4,7 @@ import {
   LogIn,
   LogOut,
   Menu,
+  MessageSquare,
   Settings,
   Shield,
   User as UserIcon,
@@ -24,6 +25,7 @@ interface NavItem {
 
 const mainNav: NavItem[] = [
   { href: "/cctv", label: "Kamera CCTV", icon: Video },
+  { href: "/comments", label: "Komentar Warga", icon: MessageSquare },
 ];
 
 const adminNav: NavItem[] = [
