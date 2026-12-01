@@ -52,6 +52,7 @@ from vision.traffic_worker.tracking import (  # noqa: E402
     CAMERA_EXCLUSION_ZONES,
     LineCrossingCounter,
     Track,
+    TrafficFlowMeter,
     YoloByteTrackProcessor,
 )
 from vision.traffic_worker.worker import save_window  # noqa: E402
@@ -68,6 +69,7 @@ from app.schemas.api import (  # noqa: E402
     TrafficPredictionResponse,
 )
 from app.traffic.analytics import (  # noqa: E402
+    _aware,
     camera_metrics,
     get_camera_hourly_profile,
     predict_camera_traffic,
@@ -568,13 +570,50 @@ class ThreadedCameraReader:
 
 
 def _async_save_window(
-    camera_id: int, counts: Counter[str], events: list[tuple[Track, str]]
+    camera_id: int,
+    counts: Counter[str],
+    events: list[tuple[Track, str]],
+    sample_duration_seconds: float,
+    avg_speed_px: float | None = None,
+    avg_occupancy: float | None = None,
+    stopped_ratio: float | None = None,
+    worker: "CameraStreamWorker | None" = None,
 ) -> None:
     try:
         with SessionLocal() as db_session:
+            latest_ts = db_session.scalar(
+                select(TrafficSnapshot.timestamp)
+                .where(TrafficSnapshot.camera_id == camera_id)
+                .order_by(TrafficSnapshot.timestamp.desc())
+                .limit(1)
+            )
+            now_utc = datetime.now(UTC)
+            if latest_ts is not None:
+                latest_aware = _aware(latest_ts)
+                last_own = worker._last_own_save_utc if worker is not None else None
+                if last_own is None:
+                    if (now_utc - latest_aware) <= timedelta(seconds=25):
+                        return
+                elif (
+                    (now_utc - latest_aware) <= timedelta(seconds=30)
+                    and latest_aware > (last_own + timedelta(seconds=1))
+                ):
+                    return
+
             cam = db_session.get(Camera, camera_id)
             if cam:
-                save_window(db_session, cam, counts, events)
+                save_window(
+                    db_session,
+                    cam,
+                    counts,
+                    events,
+                    sample_duration_seconds=sample_duration_seconds,
+                    avg_speed_px=avg_speed_px,
+                    avg_occupancy=avg_occupancy,
+                    stopped_ratio=stopped_ratio,
+                )
+                if worker is not None:
+                    worker._last_own_save_utc = datetime.now(UTC)
     except Exception as exc:
         logging.getLogger("traffic-worker").warning("Async save_window failed for cam %d: %s", camera_id, exc)
 
@@ -604,6 +643,7 @@ class CameraStreamWorker:
         self.condition = threading.Condition()
         self.latest_jpeg: bytes | None = None
         self.frame_id: int = 0
+        self._last_own_save_utc: datetime | None = None
 
     def add_client(self) -> None:
         with self.lock:
@@ -653,6 +693,7 @@ class CameraStreamWorker:
             exclusion_zones=self.exclusion_zones,
         )
         counter = LineCrossingCounter(self.counting_line)
+        flow_meter = TrafficFlowMeter()
         session_counts: Counter[str] = Counter()
         window_counts: Counter[str] = Counter()
         events: list[tuple[Track, str]] = []
@@ -737,6 +778,7 @@ class CameraStreamWorker:
                 if future is not None and future.done():
                     try:
                         latest_tracks = future.result()
+                        flow_meter.update(latest_tracks, target_w)
                         for track in latest_tracks:
                             direction = counter.update(track, target_w, target_h)
                             if direction:
@@ -788,13 +830,24 @@ class CameraStreamWorker:
 
                 # Periodic database snapshot persistence offloaded to background daemon thread
                 # This guarantees video frame generation NEVER stalls on SQLite I/O or lock contention.
-                if now - last_db_save >= 6.0:
-                    if window_counts or events:
+                if now - last_db_save >= 15.0:
+                    window_duration = max(1.0, now - last_db_save)
+                    avg_speed_px, avg_occupancy, stopped_ratio = flow_meter.snapshot_and_reset()
+                    if window_counts or events or avg_occupancy is not None:
                         save_c = Counter(window_counts)
                         save_e = list(events)
                         threading.Thread(
                             target=_async_save_window,
-                            args=(self.camera_id, save_c, save_e),
+                            args=(
+                                self.camera_id,
+                                save_c,
+                                save_e,
+                                window_duration,
+                                avg_speed_px,
+                                avg_occupancy,
+                                stopped_ratio,
+                                self,
+                            ),
                             daemon=True,
                             name=f"SaveDB-{self.camera_id}-{int(now)}",
                         ).start()

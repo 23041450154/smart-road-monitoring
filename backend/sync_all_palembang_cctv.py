@@ -6,64 +6,72 @@ from datetime import UTC, datetime, timedelta
 from app.db.geometry import database_geometry, point_wkt
 from app.db.session import SessionLocal
 from app.models import Camera, TrafficSnapshot
-from app.traffic.analytics import classify_traffic
+from app.traffic.analytics import calculate_smp, classify_traffic
 
 CUSTOM_CONFIGS = {
     "https://stream.palembang.go.id/cam8/index.m3u8": {
         "id": 1,
         "name": "CCTV SP Charitas (Palembang)",
         "road_name": "Jl. Jenderal Sudirman",
-        "thresholds": (25, 50, 80),
+        "thresholds": (120, 160, 200),
         "counting_line": [[0.20, 0.60], [0.80, 0.60]],
+        "is_signalized": True,
     },
     "https://stream.palembang.go.id/cam3/index.m3u8": {
         "id": 2,
         "name": "CCTV Simpang Polda (Palembang)",
         "road_name": "Jl. Demang Lebar Daun",
-        "thresholds": (20, 45, 75),
+        "thresholds": (114, 152, 190),
         "counting_line": [[0.20, 0.55], [0.85, 0.55]],
+        "is_signalized": True,
     },
     "https://stream.palembang.go.id/cam4/index.m3u8": {
         "id": 3,
         "name": "CCTV Simpang Macan Lindungan (Palembang)",
         "road_name": "Jl. Soekarno-Hatta / Macan Lindungan",
-        "thresholds": (25, 50, 80),
+        "thresholds": (126, 168, 210),
         "counting_line": [[0.15, 0.60], [0.85, 0.60]],
+        "is_signalized": True,
     },
     "https://stream.palembang.go.id/cam9/index.m3u8": {
         "id": 4,
         "name": "CCTV Masjid Agung (Palembang)",
         "road_name": "Jl. Jenderal Sudirman (Air Mancur)",
-        "thresholds": (22, 45, 70),
+        "thresholds": (108, 144, 180),
         "counting_line": [[0.40, 0.67], [0.72, 0.76]],
+        "is_signalized": False,
     },
     "https://stream.palembang.go.id/cam5/index.m3u8": {
         "id": 5,
         "name": "CCTV Simpang Angkatan 45 (Palembang)",
         "road_name": "Jl. Angkatan 45 / POM IX",
-        "thresholds": (20, 45, 75),
+        "thresholds": (114, 152, 190),
         "counting_line": [[0.15, 0.65], [0.85, 0.65]],
+        "is_signalized": True,
     },
     "https://stream.palembang.go.id/cam21/index.m3u8": {
         "id": 6,
         "name": "CCTV SP Samsat (Palembang)",
         "road_name": "Jl. POM IX / Angkatan 45",
-        "thresholds": (20, 45, 75),
+        "thresholds": (114, 152, 190),
         "counting_line": [[0.20, 0.60], [0.80, 0.60]],
+        "is_signalized": True,
     },
     "https://stream.palembang.go.id/cam13/index.m3u8": {
         "id": 7,
         "name": "CCTV KM 12 (Palembang)",
         "road_name": "Jl. Kolonel H. Burlian KM 12",
-        "thresholds": (20, 45, 75),
+        "thresholds": (114, 152, 190),
         "counting_line": [[0.15, 0.60], [0.85, 0.60]],
+        "is_signalized": False,
     },
     "https://stream.palembang.go.id/cam14/index.m3u8": {
         "id": 8,
         "name": "CCTV Punti Kayu (Palembang)",
         "road_name": "Jl. Kolonel H. Burlian",
-        "thresholds": (20, 42, 70),
+        "thresholds": (108, 144, 180),
         "counting_line": [[0.05, 0.55], [0.95, 0.55]],
+        "is_signalized": False,
     },
 }
 
@@ -102,8 +110,9 @@ def sync_all():
             road_name = custom.get(
                 "road_name", title.replace("CCTV ", "").replace("SP ", "Simpang ")
             )
-            low, med, high = custom.get("thresholds", (20, 45, 75))
+            low, med, high = custom.get("thresholds", (114, 152, 190))
             counting_line = custom.get("counting_line", [[0.20, 0.60], [0.80, 0.60]])
+            is_signalized = bool(custom.get("is_signalized", False))
 
             # Check if camera exists by fixed ID or stream URL
             cam = db.get(Camera, cam_id) if cam_id else None
@@ -124,6 +133,7 @@ def sync_all():
                 cam.stream_type = "hls"
                 cam.is_demo = False
                 cam.is_active = True
+                cam.is_signalized = is_signalized
                 cam.low_threshold = low
                 cam.medium_threshold = med
                 cam.high_threshold = high
@@ -140,6 +150,7 @@ def sync_all():
                     stream_type="hls",
                     is_demo=False,
                     is_active=True,
+                    is_signalized=is_signalized,
                     low_threshold=low,
                     medium_threshold=med,
                     high_threshold=high,
@@ -157,23 +168,24 @@ def sync_all():
             if snap_count < 10:
                 for minute in range(20, -1, -1):
                     total = 8 + ((20 - minute) * (cam.id + 1)) % 19 + (cam.id % 5) * 3
+                    m_cnt = round(total * 0.52)
+                    c_cnt = round(total * 0.35)
+                    b_cnt = round(total * 0.04)
+                    t_cnt = max(0, total - m_cnt - c_cnt - b_cnt)
                     classified = classify_traffic(
-                        total * 5, cam.low_threshold, cam.medium_threshold, cam.high_threshold
+                        calculate_smp(m_cnt, c_cnt, b_cnt, t_cnt) * 5,
+                        cam.low_threshold,
+                        cam.medium_threshold,
+                        cam.high_threshold,
                     )
                     db.add(
                         TrafficSnapshot(
                             camera_id=cam.id,
                             timestamp=now - timedelta(minutes=minute),
-                            motorcycle_count=round(total * 0.52),
-                            car_count=round(total * 0.35),
-                            bus_count=round(total * 0.04),
-                            truck_count=max(
-                                0,
-                                total
-                                - round(total * 0.52)
-                                - round(total * 0.35)
-                                - round(total * 0.04),
-                            ),
+                            motorcycle_count=m_cnt,
+                            car_count=c_cnt,
+                            bus_count=b_cnt,
+                            truck_count=t_cnt,
                             total_count=total,
                             congestion_score=classified.score,
                             traffic_status=classified.status,

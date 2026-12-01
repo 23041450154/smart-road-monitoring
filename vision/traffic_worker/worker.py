@@ -10,12 +10,13 @@ from sqlalchemy.orm import Session
 
 from app.db.session import SessionLocal
 from app.models import Camera, TrafficSnapshot, VehicleEvent
-from app.traffic.analytics import classify_traffic
+from app.traffic.analytics import calculate_smp, classify_traffic, should_allow_gridlock_override
 from vision.shared.stream_sources import StreamError, create_stream
 from vision.traffic_worker.tracking import (
     CAMERA_EXCLUSION_ZONES,
     LineCrossingCounter,
     Track,
+    TrafficFlowMeter,
     YoloByteTrackProcessor,
 )
 
@@ -24,24 +25,84 @@ log = logging.getLogger("traffic-worker")
 
 
 def save_window(
-    db: Session, camera: Camera, counts: Counter[str], events: list[tuple[Track, str]]
+    db: Session,
+    camera: Camera,
+    counts: Counter[str],
+    events: list[tuple[Track, str]],
+    sample_duration_seconds: float | None = None,
+    avg_speed_px: float | None = None,
+    avg_occupancy: float | None = None,
+    stopped_ratio: float | None = None,
 ) -> None:
     total = sum(counts.values())
     now = datetime.now(timezone.utc)
-    previous_volume = int(
-        db.scalar(
-            select(func.coalesce(func.sum(TrafficSnapshot.total_count), 0)).where(
+    recent_snaps = list(
+        db.scalars(
+            select(TrafficSnapshot).where(
                 TrafficSnapshot.camera_id == camera.id,
                 TrafficSnapshot.timestamp >= now - timedelta(minutes=5),
             )
         )
-        or 0
+    )
+    m = sum(s.motorcycle_count for s in recent_snaps) + counts["motorcycle"]
+    c = sum(s.car_count for s in recent_snaps) + counts["car"]
+    b = sum(s.bus_count for s in recent_snaps) + counts["bus"]
+    t = sum(s.truck_count for s in recent_snaps) + counts["truck"]
+
+    has_durations = (
+        sample_duration_seconds is not None and sample_duration_seconds > 0
+    ) or any(
+        s.sample_duration_seconds is not None and s.sample_duration_seconds > 0
+        for s in recent_snaps
+    )
+    if has_durations:
+        curr_dur = (
+            sample_duration_seconds
+            if sample_duration_seconds is not None and sample_duration_seconds > 0
+            else 60.0
+        )
+        observed_seconds = curr_dur + sum(
+            s.sample_duration_seconds
+            if s.sample_duration_seconds is not None and s.sample_duration_seconds > 0
+            else 60.0
+            for s in recent_snaps
+        )
+        scale = 300.0 / max(15.0, observed_seconds)
+    else:
+        scale = 1.0
+
+    effective_5min_smp = calculate_smp(m, c, b, t) * scale
+    telemetry_windows: list[tuple[float, float | None, float | None]] = [
+        (
+            s.sample_duration_seconds
+            if s.sample_duration_seconds is not None and s.sample_duration_seconds > 0
+            else 60.0,
+            s.avg_speed_px,
+            s.stopped_ratio,
+        )
+        for s in recent_snaps
+        if s.avg_speed_px is not None or s.stopped_ratio is not None
+    ]
+    if avg_speed_px is not None or stopped_ratio is not None:
+        curr_dur = (
+            sample_duration_seconds
+            if sample_duration_seconds is not None and sample_duration_seconds > 0
+            else 60.0
+        )
+        telemetry_windows.append((curr_dur, avg_speed_px, stopped_ratio))
+    allow_gridlock = should_allow_gridlock_override(
+        bool(getattr(camera, "is_signalized", False)),
+        telemetry_windows,
     )
     result = classify_traffic(
-        previous_volume + total,
+        effective_5min_smp,
         camera.low_threshold,
         camera.medium_threshold,
         camera.high_threshold,
+        avg_speed_px=avg_speed_px,
+        avg_occupancy=avg_occupancy,
+        stopped_ratio=stopped_ratio,
+        allow_gridlock_override=allow_gridlock,
     )
     db.add(
         TrafficSnapshot(
@@ -52,6 +113,12 @@ def save_window(
             bus_count=counts["bus"],
             truck_count=counts["truck"],
             total_count=total,
+            sample_duration_seconds=(
+                round(sample_duration_seconds, 2) if sample_duration_seconds is not None else None
+            ),
+            avg_speed_px=avg_speed_px,
+            avg_occupancy=avg_occupancy,
+            stopped_ratio=stopped_ratio,
             congestion_score=result.score,
             traffic_status=result.status,
         )
@@ -92,6 +159,7 @@ def run(camera_id: int, show: bool = False, once: bool = False) -> None:
         counter = LineCrossingCounter(
             camera.counting_line or [[0.1, 0.55], [0.9, 0.55]]
         )
+        flow_meter = TrafficFlowMeter()
         window_seconds = int(os.getenv("TRAFFIC_SNAPSHOT_SECONDS", "60"))
         backoff = max(1, int(os.getenv("CAMERA_RECONNECT_SECONDS", "2")))
         counts: Counter[str] = Counter()
@@ -108,12 +176,23 @@ def run(camera_id: int, show: bool = False, once: bool = False) -> None:
                     if not ok:
                         if once:
                             if counts or events:
-                                save_window(db, camera, counts, events)
+                                avg_spd, avg_occ, stop_r = flow_meter.snapshot_and_reset()
+                                save_window(
+                                    db,
+                                    camera,
+                                    counts,
+                                    events,
+                                    sample_duration_seconds=max(1.0, time.monotonic() - window_started),
+                                    avg_speed_px=avg_spd,
+                                    avg_occupancy=avg_occ,
+                                    stopped_ratio=stop_r,
+                                )
                             log.info("[CAMERA] single pass complete; exiting (--once)")
                             return
                         raise StreamError("Stream ended or disconnected")
                     height, width = frame.shape[:2]
                     tracks = processor.process(frame)
+                    flow_meter.update(tracks, width)
                     for track in tracks:
                         direction = counter.update(track, width, height)
                         if direction:
@@ -121,7 +200,17 @@ def run(camera_id: int, show: bool = False, once: bool = False) -> None:
                             events.append((track, direction))
                     log.debug("[TRACKER] active_tracks=%d", len(tracks))
                     if time.monotonic() - window_started >= window_seconds:
-                        save_window(db, camera, counts, events)
+                        avg_spd, avg_occ, stop_r = flow_meter.snapshot_and_reset()
+                        save_window(
+                            db,
+                            camera,
+                            counts,
+                            events,
+                            sample_duration_seconds=max(1.0, time.monotonic() - window_started),
+                            avg_speed_px=avg_spd,
+                            avg_occupancy=avg_occ,
+                            stopped_ratio=stop_r,
+                        )
                         counts, events, window_started = Counter(), [], time.monotonic()
                     if show:
                         _draw(frame, tracks)

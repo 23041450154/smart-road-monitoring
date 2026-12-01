@@ -259,9 +259,9 @@ export default function CctvPage() {
         stream_url: values.get("stream_url") || null,
         is_active: true,
         is_demo: values.get("is_demo") === "on",
-        low_threshold: 20,
-        medium_threshold: 45,
-        high_threshold: 75,
+        low_threshold: 110,
+        medium_threshold: 150,
+        high_threshold: 190,
       });
       await mutate();
       setAdding(false);

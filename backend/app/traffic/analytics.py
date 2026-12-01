@@ -20,6 +20,14 @@ from app.schemas.api import (
 
 WIB = ZoneInfo("Asia/Jakarta")
 
+# PKJI 2023 (SE Dirjen Bina Marga No. 21/2023) passenger car equivalents (EMP/ekr)
+EMP_WEIGHTS: dict[str, float] = {
+    "motorcycle": 0.25,
+    "car": 1.0,
+    "bus": 1.3,
+    "truck": 1.3,
+}
+
 STATUS_WEIGHT = {
     TrafficStatus.LANCAR: 0,
     TrafficStatus.SEDANG: 1,
@@ -34,7 +42,58 @@ class Classification:
     score: float
 
 
-def classify_traffic(volume: int, low: int, medium: int, high: int) -> Classification:
+def calculate_smp(
+    motorcycle_count: int, car_count: int, bus_count: int, truck_count: int
+) -> float:
+    """Convert vehicle counts into Satuan Mobil Penumpang (SMP) using PKJI 2023 EMP weights."""
+    return round(
+        motorcycle_count * EMP_WEIGHTS["motorcycle"]
+        + car_count * EMP_WEIGHTS["car"]
+        + bus_count * EMP_WEIGHTS["bus"]
+        + truck_count * EMP_WEIGHTS["truck"],
+        2,
+    )
+
+
+def should_allow_gridlock_override(
+    is_signalized: bool,
+    telemetry_windows: list[tuple[float, float | None, float | None]],
+) -> bool:
+    """For signalized intersections (APILL), allow gridlock override only if queues persist across cycles (>120s)."""
+    if not is_signalized:
+        return True
+    if not telemetry_windows:
+        return False
+
+    total_observed = sum(duration for duration, _, _ in telemetry_windows)
+    if total_observed < 120.0 or len(telemetry_windows) < 2:
+        return False
+
+    queue_cleared = any(
+        (spd is not None and spd >= 40.0) or (sr is not None and sr <= 0.25)
+        for _, spd, sr in telemetry_windows
+    )
+    if queue_cleared:
+        return False
+
+    return all(
+        (spd is None or spd <= 20.0) and (sr is None or sr >= 0.55)
+        for _, spd, sr in telemetry_windows
+    )
+
+
+def classify_traffic(
+    volume: float | int,
+    low: int,
+    medium: int,
+    high: int,
+    *,
+    avg_speed_px: float | None = None,
+    avg_occupancy: float | None = None,
+    stopped_ratio: float | None = None,
+    allow_gridlock_override: bool = True,
+) -> Classification:
+    """Classify traffic state from SMP volume (PM 96/2015 LOS) with speed/occupancy gating."""
     if not 0 <= low < medium < high:
         raise ValueError("Thresholds must satisfy 0 <= low < medium < high")
     if volume < low:
@@ -45,7 +104,45 @@ def classify_traffic(volume: int, low: int, medium: int, high: int) -> Classific
         status = TrafficStatus.PADAT
     else:
         status = TrafficStatus.MACET
-    return Classification(status=status, score=round(min(100, volume / high * 100), 2))
+    score = round(min(100.0, (volume / high) * 100.0), 2)
+
+    if avg_speed_px is None and avg_occupancy is None and stopped_ratio is None:
+        return Classification(status=status, score=score)
+
+    # Greenshields / HCM hybrid gating:
+    # 1. Gridlock / severe jam override (handles standstill paradox where line-crossing flow drops)
+    if allow_gridlock_override and avg_occupancy is not None and avg_occupancy >= 8.0 and (
+        (avg_speed_px is not None and avg_speed_px <= 15.0)
+        or (stopped_ratio is not None and stopped_ratio >= 0.65)
+    ):
+        status = TrafficStatus.MACET
+        score = round(max(score, min(100.0, 88.0 + (avg_occupancy - 8.0) * 1.5)), 2)
+    elif allow_gridlock_override and avg_occupancy is not None and avg_occupancy >= 5.0 and (
+        (avg_speed_px is not None and avg_speed_px <= 24.0)
+        or (stopped_ratio is not None and stopped_ratio >= 0.40)
+    ):
+        if STATUS_WEIGHT[status] < STATUS_WEIGHT[TrafficStatus.PADAT]:
+            status = TrafficStatus.PADAT
+        score = round(max(score, 72.0), 2)
+    # 2. Smooth free-flow cap (prevents high-throughput smooth traffic from reading as MACET)
+    elif avg_speed_px is not None and avg_speed_px >= 45.0 and (
+        stopped_ratio is None or stopped_ratio < 0.20
+    ):
+        if status == TrafficStatus.MACET:
+            status = TrafficStatus.PADAT
+            score = round(min(score, 85.0), 2)
+        if (
+            status == TrafficStatus.PADAT
+            and avg_speed_px >= 65.0
+            and (stopped_ratio is None or stopped_ratio < 0.15)
+            and avg_occupancy is not None
+            and avg_occupancy < 6.0
+            and volume < high
+        ):
+            status = TrafficStatus.SEDANG
+            score = round(min(score, 72.0), 2)
+
+    return Classification(status=status, score=score)
 
 
 def calculate_trend(current: int, previous: int, tolerance: float = 0.1) -> str:
@@ -109,32 +206,85 @@ def camera_metrics(db: Session, camera: Camera, now: datetime | None = None) -> 
         if anchor_now - timedelta(minutes=10) <= _aware(s.timestamp) < anchor_now - timedelta(minutes=5)
     ]
 
-    total_5 = sum(s.total_count for s in recent_5)
+    raw_total_5 = sum(s.total_count for s in recent_5)
     total_15 = sum(s.total_count for s in recent_15)
 
-    # Standardize rate: vehicles per minute is exactly the 5-minute rolling accumulation divided by 5.0
-    vehicles_per_minute = round(total_5 / 5.0, 1) if total_5 > 0 else 0.0
-
-    # Ensure vehicle category breakdown matches exact total_5
+    # Ensure vehicle category breakdown matches raw_total_5
     m_count = sum(s.motorcycle_count for s in recent_5)
     c_count = sum(s.car_count for s in recent_5)
     b_count = sum(s.bus_count for s in recent_5)
     t_count = sum(s.truck_count for s in recent_5)
     category_sum = m_count + c_count + b_count + t_count
 
-    if category_sum != total_5 and category_sum > 0:
-        m_count = int(round(total_5 * m_count / category_sum))
-        c_count = int(round(total_5 * c_count / category_sum))
-        b_count = int(round(total_5 * b_count / category_sum))
-        t_count = max(0, total_5 - (m_count + c_count + b_count))
-    elif total_5 > 0 and category_sum == 0:
-        m_count = int(round(total_5 * 0.50))
-        c_count = int(round(total_5 * 0.35))
-        b_count = int(round(total_5 * 0.05))
-        t_count = max(0, total_5 - (m_count + c_count + b_count))
+    if category_sum != raw_total_5 and category_sum > 0:
+        m_count = int(round(raw_total_5 * m_count / category_sum))
+        c_count = int(round(raw_total_5 * c_count / category_sum))
+        b_count = int(round(raw_total_5 * b_count / category_sum))
+        t_count = max(0, raw_total_5 - (m_count + c_count + b_count))
+    elif raw_total_5 > 0 and category_sum == 0:
+        m_count = int(round(raw_total_5 * 0.50))
+        c_count = int(round(raw_total_5 * 0.35))
+        b_count = int(round(raw_total_5 * 0.05))
+        t_count = max(0, raw_total_5 - (m_count + c_count + b_count))
+
+    has_durations = any(
+        s.sample_duration_seconds is not None and s.sample_duration_seconds > 0
+        for s in recent_5
+    )
+    if has_durations:
+        observed_seconds = sum(
+            s.sample_duration_seconds
+            for s in recent_5
+            if s.sample_duration_seconds is not None and s.sample_duration_seconds > 0
+        ) + sum(
+            60.0
+            for s in recent_5
+            if s.sample_duration_seconds is None or s.sample_duration_seconds <= 0
+        )
+        scale = 300.0 / max(15.0, observed_seconds)
+        m_count = int(round(m_count * scale))
+        c_count = int(round(c_count * scale))
+        b_count = int(round(b_count * scale))
+        t_count = int(round(t_count * scale))
+        total_5 = m_count + c_count + b_count + t_count
+    else:
+        total_5 = raw_total_5
+
+    # Standardize rate: vehicles per minute is exactly the 5-minute rolling accumulation divided by 5.0
+    vehicles_per_minute = round(total_5 / 5.0, 1) if total_5 > 0 else 0.0
+
+    avg_speed_px = _weighted_avg_metric(recent_5, "avg_speed_px")
+    avg_occupancy = _weighted_avg_metric(recent_5, "avg_occupancy")
+    stopped_ratio = _weighted_avg_metric(recent_5, "stopped_ratio")
+
+    telemetry_windows = [
+        (
+            s.sample_duration_seconds
+            if s.sample_duration_seconds is not None and s.sample_duration_seconds > 0
+            else 60.0,
+            s.avg_speed_px,
+            s.stopped_ratio,
+        )
+        for s in recent_5
+        if s.avg_speed_px is not None or s.stopped_ratio is not None
+    ]
+    allow_gridlock = should_allow_gridlock_override(
+        bool(getattr(camera, "is_signalized", False)),
+        telemetry_windows,
+    )
+
+    smp_5 = calculate_smp(m_count, c_count, b_count, t_count)
+    vc_ratio = round(smp_5 / camera.high_threshold, 2) if camera.high_threshold > 0 else 0.0
 
     classification = classify_traffic(
-        total_5, camera.low_threshold, camera.medium_threshold, camera.high_threshold
+        smp_5,
+        camera.low_threshold,
+        camera.medium_threshold,
+        camera.high_threshold,
+        avg_speed_px=avg_speed_px,
+        avg_occupancy=avg_occupancy,
+        stopped_ratio=stopped_ratio,
+        allow_gridlock_override=allow_gridlock,
     )
     latest = snapshots[0] if snapshots else None
 
@@ -151,11 +301,34 @@ def camera_metrics(db: Session, camera: Camera, now: datetime | None = None) -> 
         vehicles_per_minute=vehicles_per_minute,
         rolling_5_minute=total_5,
         rolling_15_minute=total_15,
+        smp_5_minute=smp_5,
+        vc_ratio=vc_ratio,
+        avg_speed_px=avg_speed_px,
+        avg_occupancy=avg_occupancy,
         congestion_score=classification.score,
         traffic_status=classification.status,
-        trend=calculate_trend(total_5, sum(s.total_count for s in previous_5)),
+        trend=calculate_trend(raw_total_5, sum(s.total_count for s in previous_5)),
         is_demo=camera.is_demo,
     )
+
+
+def _weighted_avg_metric(snapshots: list[TrafficSnapshot], attr: str) -> float | None:
+    pairs: list[tuple[float, float]] = []
+    for snap in snapshots:
+        val = getattr(snap, attr, None)
+        if val is not None:
+            weight = (
+                snap.sample_duration_seconds
+                if snap.sample_duration_seconds is not None and snap.sample_duration_seconds > 0
+                else 1.0
+            )
+            pairs.append((float(val), float(weight)))
+    if not pairs:
+        return None
+    total_w = sum(w for _, w in pairs)
+    if total_w <= 0:
+        return None
+    return round(sum(v * w for v, w in pairs) / total_w, 2)
 
 
 def _aware(value: datetime) -> datetime:
@@ -203,10 +376,18 @@ def get_camera_hourly_profile(db: Session, camera: Camera) -> HourlyProfileRespo
     for h in range(24):
         bucket = hour_buckets[h]
         if bucket:
-            avg_count = sum(s.total_count for s in bucket) / len(bucket)
+            per_min_rates = [
+                (
+                    s.total_count / (s.sample_duration_seconds / 60.0)
+                    if s.sample_duration_seconds is not None and s.sample_duration_seconds > 0
+                    else float(s.total_count)
+                )
+                for s in bucket
+            ]
+            avg_count = sum(per_min_rates) / len(per_min_rates)
             avg_score = sum(s.congestion_score for s in bucket) / len(bucket)
             # Volume scaled to 5-minute window equivalent to match camera thresholds
-            scaled_volume = int((avg_score / 100.0) * camera.high_threshold)
+            scaled_volume = (avg_score / 100.0) * camera.high_threshold
             classification = classify_traffic(
                 scaled_volume, camera.low_threshold, camera.medium_threshold, camera.high_threshold
             )

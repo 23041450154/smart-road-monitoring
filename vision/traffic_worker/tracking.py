@@ -939,3 +939,52 @@ class LineCrossingCounter:
         dot = vx * nx + vy * ny
         return "A_TO_B" if dot >= 0 else "B_TO_A"
 
+
+class TrafficFlowMeter:
+    """Aggregates per-frame vehicle speed, road occupancy, and stopped ratio across confirmed moving tracks."""
+
+    def __init__(self) -> None:
+        self._speed_samples: list[float] = []
+        self._occupancy_samples: list[int] = []
+        self._stopped_count: int = 0
+        self._vehicle_observations: int = 0
+
+    def update(self, tracks: list[Track], frame_width: int = 640) -> None:
+        road_tracks = [t for t in tracks if getattr(t, "has_moved", False)]
+        self._occupancy_samples.append(len(road_tracks))
+        if not road_tracks:
+            return
+
+        scale = 640.0 / max(1, frame_width)
+        for track in road_tracks:
+            vx, vy = track.velocity
+            speed_px_sec = math.hypot(vx, vy) * 10.0 * scale
+            self._speed_samples.append(speed_px_sec)
+            self._vehicle_observations += 1
+            if getattr(track, "is_stationary", False) or speed_px_sec < 18.0:
+                self._stopped_count += 1
+
+    def snapshot_and_reset(self) -> tuple[float | None, float | None, float | None]:
+        """Return (avg_speed_px, avg_occupancy, stopped_ratio) and clear accumulated samples."""
+        avg_speed = (
+            round(sum(self._speed_samples) / len(self._speed_samples), 2)
+            if self._speed_samples
+            else None
+        )
+        avg_occ = (
+            round(sum(self._occupancy_samples) / len(self._occupancy_samples), 2)
+            if self._occupancy_samples
+            else None
+        )
+        stopped_ratio = (
+            round(self._stopped_count / self._vehicle_observations, 2)
+            if self._vehicle_observations > 0
+            else None
+        )
+        self._speed_samples.clear()
+        self._occupancy_samples.clear()
+        self._stopped_count = 0
+        self._vehicle_observations = 0
+        return avg_speed, avg_occ, stopped_ratio
+
+

@@ -38,6 +38,25 @@ def ensure_sqlite_schema(db_engine):
             conn.execute(text("UPDATE users SET role = 'user' WHERE role = 'USER' OR role IS NULL"))
             conn.commit()
 
+        snap_cursor = conn.execute(text("PRAGMA table_info(traffic_snapshots)"))
+        snap_cols = {row[1] for row in snap_cursor.fetchall()}
+        if snap_cols:
+            if "sample_duration_seconds" not in snap_cols:
+                conn.execute(text("ALTER TABLE traffic_snapshots ADD COLUMN sample_duration_seconds FLOAT"))
+            if "avg_speed_px" not in snap_cols:
+                conn.execute(text("ALTER TABLE traffic_snapshots ADD COLUMN avg_speed_px FLOAT"))
+            if "avg_occupancy" not in snap_cols:
+                conn.execute(text("ALTER TABLE traffic_snapshots ADD COLUMN avg_occupancy FLOAT"))
+            if "stopped_ratio" not in snap_cols:
+                conn.execute(text("ALTER TABLE traffic_snapshots ADD COLUMN stopped_ratio FLOAT"))
+            conn.commit()
+
+        cam_cursor = conn.execute(text("PRAGMA table_info(cameras)"))
+        cam_cols = {row[1] for row in cam_cursor.fetchall()}
+        if cam_cols and "is_signalized" not in cam_cols:
+            conn.execute(text("ALTER TABLE cameras ADD COLUMN is_signalized BOOLEAN DEFAULT 0"))
+            conn.commit()
+
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):

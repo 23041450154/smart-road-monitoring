@@ -17,6 +17,7 @@ class CameraRead(BaseModel):
     stream_type: str
     is_active: bool
     is_demo: bool
+    is_signalized: bool = False
     low_threshold: int
     medium_threshold: int
     high_threshold: int
@@ -33,9 +34,10 @@ class CameraCreate(BaseModel):
     stream_type: Literal["local", "hls", "rtsp"] = "local"
     is_active: bool = True
     is_demo: bool = False
-    low_threshold: int = Field(default=20, ge=0)
-    medium_threshold: int = Field(default=45, ge=1)
-    high_threshold: int = Field(default=75, ge=2)
+    is_signalized: bool = False
+    low_threshold: int = Field(default=110, ge=0)
+    medium_threshold: int = Field(default=150, ge=1)
+    high_threshold: int = Field(default=190, ge=2)
     counting_line: list[list[float]] | None = [[0.1, 0.55], [0.9, 0.55]]
 
     @model_validator(mode="after")
@@ -56,6 +58,10 @@ class SnapshotRead(BaseModel):
     bus_count: int
     truck_count: int
     total_count: int
+    sample_duration_seconds: float | None = None
+    avg_speed_px: float | None = None
+    avg_occupancy: float | None = None
+    stopped_ratio: float | None = None
     congestion_score: float
     traffic_status: TrafficStatus
 
@@ -142,6 +148,10 @@ class TrafficCurrent(BaseModel):
     vehicles_per_minute: float = 0
     rolling_5_minute: int = 0
     rolling_15_minute: int = 0
+    smp_5_minute: float = 0.0
+    vc_ratio: float = 0.0
+    avg_speed_px: float | None = None
+    avg_occupancy: float | None = None
     congestion_score: float = 0
     traffic_status: TrafficStatus = TrafficStatus.LANCAR
     trend: str = "STABIL"

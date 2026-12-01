@@ -16,7 +16,7 @@ from app.models import (
     UserRole,
 )
 from app.core.security import get_password_hash
-from app.traffic.analytics import classify_traffic
+from app.traffic.analytics import calculate_smp, classify_traffic
 
 DEMO_CAMERAS = [
     {
@@ -24,21 +24,24 @@ DEMO_CAMERAS = [
         "road_name": "Jl. Jenderal Sudirman",
         "latitude": -2.9763,
         "longitude": 104.7501,
-        "thresholds": (22, 48, 78),
+        "thresholds": (120, 160, 200),
+        "is_signalized": True,
     },
     {
         "name": "DEMO Simpang Polda",
         "road_name": "Jl. Demang Lebar Daun",
         "latitude": -2.9742,
         "longitude": 104.7354,
-        "thresholds": (18, 40, 68),
+        "thresholds": (114, 152, 190),
+        "is_signalized": True,
     },
     {
         "name": "DEMO Bundaran Air Mancur",
         "road_name": "Jl. Merdeka",
         "latitude": -2.9902,
         "longitude": 104.7565,
-        "thresholds": (15, 34, 58),
+        "thresholds": (108, 144, 180),
+        "is_signalized": False,
     },
 ]
 
@@ -80,6 +83,7 @@ def seed_demo(db: Session) -> None:
             stream_url="vision/samples/traffic.mp4",
             stream_type="local",
             is_demo=True,
+            is_signalized=bool(item.get("is_signalized", False)),
             low_threshold=low,
             medium_threshold=medium,
             high_threshold=high,
@@ -92,20 +96,24 @@ def seed_demo(db: Session) -> None:
     for camera_index, camera in enumerate(cameras):
         for minute in range(20, -1, -1):
             total = 5 + ((20 - minute) * (camera_index + 2)) % 17 + camera_index * 2
+            m_cnt = round(total * 0.48)
+            c_cnt = round(total * 0.36)
+            b_cnt = round(total * 0.05)
+            t_cnt = total - m_cnt - c_cnt - b_cnt
             classified = classify_traffic(
-                total * 5, camera.low_threshold, camera.medium_threshold, camera.high_threshold
+                calculate_smp(m_cnt, c_cnt, b_cnt, t_cnt) * 5,
+                camera.low_threshold,
+                camera.medium_threshold,
+                camera.high_threshold,
             )
             db.add(
                 TrafficSnapshot(
                     camera_id=camera.id,
                     timestamp=now - timedelta(minutes=minute),
-                    motorcycle_count=round(total * 0.48),
-                    car_count=round(total * 0.36),
-                    bus_count=round(total * 0.05),
-                    truck_count=total
-                    - round(total * 0.48)
-                    - round(total * 0.36)
-                    - round(total * 0.05),
+                    motorcycle_count=m_cnt,
+                    car_count=c_cnt,
+                    bus_count=b_cnt,
+                    truck_count=t_cnt,
                     total_count=total,
                     congestion_score=classified.score,
                     traffic_status=classified.status,

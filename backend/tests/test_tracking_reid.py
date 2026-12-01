@@ -5,6 +5,7 @@ from vision.traffic_worker.tracking import (
     _calculate_match_cost,
     _nms,
     Track,
+    TrafficFlowMeter,
     LineCrossingCounter,
     YoloByteTrackProcessor,
 )
@@ -397,6 +398,51 @@ def test_swaying_bush_headlight_sweep_revoked_and_suppressed():
         assert last_tracks[0].has_moved is False
 
     assert last_tracks[0].is_stationary is True
+
+
+def test_traffic_flow_meter_ignores_static_and_resets():
+    meter = TrafficFlowMeter()
+    tracks = [
+        # Static barricade / parked object: has_moved=False -> must be ignored
+        Track(
+            tracker_id="vehicle_1",
+            vehicle_type="car",
+            confidence=0.8,
+            bounding_box=[10.0, 10.0, 50.0, 50.0],
+            velocity=(0.0, 0.0),
+            is_stationary=True,
+            has_moved=False,
+        ),
+        # Moving car at 60 px/sec (velocity step is px per 0.1s -> 6.0)
+        Track(
+            tracker_id="vehicle_2",
+            vehicle_type="car",
+            confidence=0.9,
+            bounding_box=[100.0, 100.0, 160.0, 150.0],
+            velocity=(6.0, 0.0),
+            is_stationary=False,
+            has_moved=True,
+        ),
+        # Crawling motorcycle in queue at 10 px/sec (velocity=1.0 -> < 18 px/s stopped threshold)
+        Track(
+            tracker_id="vehicle_3",
+            vehicle_type="motorcycle",
+            confidence=0.85,
+            bounding_box=[200.0, 120.0, 225.0, 160.0],
+            velocity=(1.0, 0.0),
+            is_stationary=False,
+            has_moved=True,
+        ),
+    ]
+
+    meter.update(tracks, frame_width=640)
+    avg_spd, avg_occ, stopped_ratio = meter.snapshot_and_reset()
+    assert avg_spd == 35.0
+    assert avg_occ == 2.0
+    assert stopped_ratio == 0.5
+
+    # Buffers must be reset after snapshot_and_reset()
+    assert meter.snapshot_and_reset() == (None, None, None)
 
 
 

@@ -42,11 +42,12 @@ from sqlalchemy.orm import Session
 
 from app.db.session import SessionLocal
 from app.models import Camera, TrafficSnapshot, VehicleEvent
-from app.traffic.analytics import classify_traffic
+from app.traffic.analytics import calculate_smp, classify_traffic
 from vision.traffic_worker.tracking import (
     CAMERA_EXCLUSION_ZONES,
     LineCrossingCounter,
     Track,
+    TrafficFlowMeter,
     YoloByteTrackProcessor,
 )
 
@@ -65,20 +66,34 @@ def save_camera_window(
     counts: Counter[str],
     events: list[tuple[Track, str]],
     sample_duration_seconds: float,
+    avg_speed_px: float | None = None,
+    avg_occupancy: float | None = None,
+    stopped_ratio: float | None = None,
 ) -> None:
     """Saves aggregated vehicle snapshot and vehicle events to database."""
     total = sum(counts.values())
     now = datetime.now(timezone.utc)
 
-    # Scale volume to 5-minute standard baseline if sample duration is different
-    scale_factor = (300.0 / sample_duration_seconds) if sample_duration_seconds > 0 else 1.0
-    effective_5min_volume = int(total * scale_factor)
+    smp = calculate_smp(
+        counts["motorcycle"],
+        counts["car"],
+        counts["bus"],
+        counts["truck"],
+    )
+    # Scale SMP volume to 5-minute standard baseline for this non-overlapping sample window
+    scale_factor = (300.0 / max(1.0, sample_duration_seconds))
+    effective_5min_smp = smp * scale_factor
 
     result = classify_traffic(
-        effective_5min_volume,
+        effective_5min_smp,
         camera.low_threshold,
         camera.medium_threshold,
         camera.high_threshold,
+        avg_speed_px=avg_speed_px,
+        avg_occupancy=avg_occupancy,
+        stopped_ratio=stopped_ratio,
+        allow_gridlock_override=(not getattr(camera, "is_signalized", False))
+        or sample_duration_seconds >= 120.0,
     )
 
     db.add(
@@ -90,6 +105,10 @@ def save_camera_window(
             bus_count=counts["bus"],
             truck_count=counts["truck"],
             total_count=total,
+            sample_duration_seconds=round(sample_duration_seconds, 2),
+            avg_speed_px=avg_speed_px,
+            avg_occupancy=avg_occupancy,
+            stopped_ratio=stopped_ratio,
             congestion_score=result.score,
             traffic_status=result.status,
         )
@@ -109,14 +128,14 @@ def save_camera_window(
 
     db.commit()
     log.info(
-        "Kamera #%d (%s) -> Total: %d kend (Motor: %d, Mobil: %d, Bus: %d, Truk: %d) | Status: %s (Skor: %.1f) | TERSIMPAN",
+        "Kamera #%d (%s) -> Total: %d kend (%.1fs | 5m-SMP: %.1f | Spd: %s | Occ: %s) | Status: %s (Skor: %.1f) | TERSIMPAN",
         camera.id,
         camera.name,
         total,
-        counts["motorcycle"],
-        counts["car"],
-        counts["bus"],
-        counts["truck"],
+        sample_duration_seconds,
+        effective_5min_smp,
+        f"{avg_speed_px:.1f}px/s" if avg_speed_px is not None else "-",
+        f"{avg_occupancy:.1f}" if avg_occupancy is not None else "-",
         result.status.value,
         result.score,
     )
@@ -178,6 +197,7 @@ def sample_camera(
             exclusion_zones=exclusion_zones,
         )
         counter = LineCrossingCounter(camera.counting_line or [[0.1, 0.55], [0.9, 0.55]])
+        flow_meter = TrafficFlowMeter()
 
         cap = None
         counts: Counter[str] = Counter()
@@ -227,6 +247,7 @@ def sample_camera(
 
                     try:
                         tracks = processor.process(frame_small)
+                        flow_meter.update(tracks, target_w)
                         for track in tracks:
                             direction = counter.update(track, target_w, target_h)
                             if direction:
@@ -235,10 +256,22 @@ def sample_camera(
                     except Exception as err:
                         log.debug("Inference error: %s", err)
 
-                # Periodic snapshot save every 20s so database receives continuous live traffic updates
+                # Periodic snapshot save every 20s using non-overlapping windows
                 if now - last_periodic_save >= 20.0:
-                    current_sample_duration = max(1.0, now - start_time)
-                    save_camera_window(db, camera, counts, events, current_sample_duration)
+                    window_duration = max(1.0, now - last_periodic_save)
+                    avg_speed_px, avg_occupancy, stopped_ratio = flow_meter.snapshot_and_reset()
+                    save_camera_window(
+                        db,
+                        camera,
+                        counts,
+                        events,
+                        window_duration,
+                        avg_speed_px=avg_speed_px,
+                        avg_occupancy=avg_occupancy,
+                        stopped_ratio=stopped_ratio,
+                    )
+                    counts.clear()
+                    events.clear()
                     last_periodic_save = now
 
                 elapsed = time.monotonic() - loop_start
@@ -246,9 +279,20 @@ def sample_camera(
                 sleep_rem = max(0.035, target_pacing - elapsed)
                 time.sleep(sleep_rem)
 
-            # Sampling window finished, save to database
-            elapsed_total = time.monotonic() - start_time
-            save_camera_window(db, camera, counts, events, elapsed_total)
+            # Sampling window finished, save remaining non-overlapping counts
+            elapsed_rem = time.monotonic() - last_periodic_save
+            if elapsed_rem >= 3.0 or counts:
+                avg_speed_px, avg_occupancy, stopped_ratio = flow_meter.snapshot_and_reset()
+                save_camera_window(
+                    db,
+                    camera,
+                    counts,
+                    events,
+                    max(1.0, elapsed_rem),
+                    avg_speed_px=avg_speed_px,
+                    avg_occupancy=avg_occupancy,
+                    stopped_ratio=stopped_ratio,
+                )
 
         except Exception as exc:
             log.error("Error saat memproses kamera #%d: %s", camera.id, exc)
