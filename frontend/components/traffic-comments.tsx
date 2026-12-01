@@ -16,6 +16,9 @@ interface CameraOption {
 }
 
 interface TrafficCommentsProps {
+  id?: string;
+  title?: string;
+  subtitle?: string;
   cameraId?: number;
   cameraName?: string;
   cameras?: CameraOption[];
@@ -33,6 +36,9 @@ function initials(name: string): string {
 }
 
 export function TrafficComments({
+  id,
+  title,
+  subtitle,
   cameraId,
   cameraName,
   cameras,
@@ -136,6 +142,7 @@ export function TrafficComments({
 
   return (
     <section
+      id={id}
       className={
         embedded
           ? "border-t border-slate-200 p-4 space-y-3"
@@ -163,7 +170,9 @@ export function TrafficComments({
             >
               {embedded && <MessageSquare size={13} className="text-emerald-700 shrink-0" aria-hidden="true" />}
               <span className="truncate">
-                {embedded
+                {title
+                  ? title
+                  : embedded
                   ? "Komentar Warga"
                   : cameraId !== undefined
                   ? `Laporan & Komentar Warga — ${cleanCameraName(cameraName ?? "") || "Lokasi CCTV"}`
@@ -172,7 +181,9 @@ export function TrafficComments({
             </h2>
             {!embedded && (
               <p className="text-xs text-slate-600">
-                {cameraId !== undefined
+                {subtitle
+                  ? subtitle
+                  : cameraId !== undefined
                   ? "Bagikan kondisi lalu lintas aktual di titik ini untuk membantu pengendara lain."
                   : "Pantauan dan komentar langsung dari pengguna di ruas jalan Kota Palembang."}
               </p>

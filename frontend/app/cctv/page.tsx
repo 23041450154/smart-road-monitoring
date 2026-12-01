@@ -289,7 +289,15 @@ export default function CctvPage() {
               LAJU — CCTV Kota Palembang
             </h1>
             <p className="text-[11px] sm:text-xs text-blue-100 truncate">
-              Pemantauan Lalu Lintas &amp; Siaran Langsung Kamera CCTV
+              Pemantauan Lalu Lintas &amp; Siaran Langsung Kamera CCTV · Sumber:{" "}
+              <a
+                href="https://cctv.palembang.go.id/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline decoration-blue-200/70 underline-offset-2 hover:text-white"
+              >
+                cctv.palembang.go.id
+              </a>
             </p>
           </div>
         </div>

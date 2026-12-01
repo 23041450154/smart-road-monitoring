@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Clock,
   Compass,
+  ExternalLink,
   MessageSquare,
   RefreshCw,
   Video,
@@ -272,6 +273,21 @@ export default function Dashboard() {
             </div>
           </div>
 
+          {/* Ajakan Masukan & Komentar Ringan */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-xl border border-blue-200/80 bg-blue-50/70 px-4 py-2.5 text-slate-800">
+            <p className="text-xs text-slate-700">
+              <strong className="font-semibold text-[#003087]">Terima kasih sudah pakai LAJU Palembang!</strong>{" "}
+              Kalau ada saran fitur, info jalan, atau hal yang perlu dibenahi, yuk tulis komentar kamu.
+            </p>
+            <a
+              href="#komentar-warga"
+              className="inline-flex shrink-0 items-center gap-1 self-start sm:self-auto rounded-lg bg-[#003087] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#00246b] transition"
+            >
+              <span>Tulis Komentar</span>
+              <ArrowRight size={12} aria-hidden="true" />
+            </a>
+          </div>
+
           {/* SECTION: Insight Akses & Komunitas Pengguna (Admin Only) */}
           {role === "admin" && (
             <div className="rounded-xl border border-zinc-200/80 bg-white p-4 sm:p-5 shadow-xs">
@@ -529,6 +545,9 @@ export default function Dashboard() {
 
           {/* Laporan & Komentar Warga */}
           <TrafficComments
+            id="komentar-warga"
+            title="Terima Kasih Sudah Pakai LAJU Palembang"
+            subtitle="Kalau ada saran fitur, info lalu lintas, atau hal yang perlu dibenahi, yuk bagikan komentar kamu di sini."
             cameras={traffic.map((t) => ({
               id: t.camera_id,
               name: t.camera_name,
@@ -536,6 +555,21 @@ export default function Dashboard() {
             }))}
             compact
           />
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-600">
+            <span>
+              Siaran langsung kamera CCTV bersumber dari portal resmi Pemerintah Kota Palembang.
+            </span>
+            <a
+              href="https://cctv.palembang.go.id/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 font-semibold text-[#003087] hover:underline"
+            >
+              <span>cctv.palembang.go.id</span>
+              <ExternalLink size={12} aria-hidden="true" />
+            </a>
+          </div>
         </>
       )}
     </div>
