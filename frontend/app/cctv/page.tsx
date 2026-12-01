@@ -1,6 +1,6 @@
 "use client";
 
-import { Activity, ArrowRight, Gauge, LayoutGrid, Map as MapIcon, MapPin, Maximize2, Plus, Radio, Search, X } from "lucide-react";
+import { Activity, ArrowRight, ExternalLink, Gauge, LayoutGrid, Map as MapIcon, MapPin, Maximize2, Plus, Radio, Search, X } from "lucide-react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { FormEvent, useEffect, useMemo, useState } from "react";
@@ -581,6 +581,21 @@ export default function CctvPage() {
           )}
         </>
       )}
+
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-600">
+        <span>
+          Siaran langsung kamera CCTV bersumber dari portal resmi Pemerintah Kota Palembang.
+        </span>
+        <a
+          href="https://cctv.palembang.go.id/"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1 font-semibold text-[#003087] hover:underline"
+        >
+          <span>cctv.palembang.go.id</span>
+          <ExternalLink size={12} aria-hidden="true" />
+        </a>
+      </div>
     </div>
   );
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Bike, Bus, Car, Maximize2, Minimize2, Truck } from "lucide-react";
+import { Bike, Bus, Car, ExternalLink, Maximize2, Minimize2, Truck } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import useSWR from "swr";
@@ -319,7 +319,19 @@ export default function CameraDetailPage() {
                 kend./menit
               </span>
               <span>
-                {camera.is_demo ? "Feed Demo" : "Diskominfo Palembang"}
+                {camera.is_demo ? (
+                  "Feed Demo"
+                ) : (
+                  <a
+                    href="https://cctv.palembang.go.id/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[#003087] hover:underline"
+                  >
+                    <span>cctv.palembang.go.id</span>
+                    <ExternalLink size={11} aria-hidden="true" />
+                  </a>
+                )}
               </span>
             </div>
           </div>
@@ -619,6 +631,21 @@ export default function CameraDetailPage() {
           </div>
         </div>
       </section>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-600">
+        <span>
+          Siaran langsung kamera CCTV bersumber dari portal resmi Pemerintah Kota Palembang.
+        </span>
+        <a
+          href="https://cctv.palembang.go.id/"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1 font-semibold text-[#003087] hover:underline"
+        >
+          <span>cctv.palembang.go.id</span>
+          <ExternalLink size={12} aria-hidden="true" />
+        </a>
+      </div>
     </div>
   );
 }

@@ -6,7 +6,7 @@ import { type FormEvent, useEffect, useState } from "react";
 import useSWR from "swr";
 import { fetcher, mutateApi } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
-import type { CommentConditionTag, CommentItem } from "@/lib/types";
+import type { CommentItem } from "@/lib/types";
 import { cleanCameraName, cn, dateTime } from "@/lib/utils";
 
 interface CameraOption {
@@ -22,14 +22,6 @@ interface TrafficCommentsProps {
   compact?: boolean;
   embedded?: boolean;
 }
-
-const CONDITION_TAGS: Array<{ value: CommentConditionTag; label: string; badgeClass: string }> = [
-  { value: "LANCAR", label: "Lancar", badgeClass: "bg-emerald-50 text-emerald-700 border-emerald-200" },
-  { value: "PADAT", label: "Padat", badgeClass: "bg-amber-50 text-amber-800 border-amber-200" },
-  { value: "MACET", label: "Macet", badgeClass: "bg-rose-50 text-rose-700 border-rose-200" },
-  { value: "INSIDEN", label: "Insiden", badgeClass: "bg-orange-50 text-orange-800 border-orange-200" },
-  { value: "BANJIR", label: "Genangan/Banjir", badgeClass: "bg-sky-50 text-sky-800 border-sky-200" },
-];
 
 const GUEST_NAME_KEY = "smartroad_guest_name";
 
@@ -52,8 +44,8 @@ export function TrafficComments({
   const [selectedCameraId, setSelectedCameraId] = useState<string>(
     cameraId !== undefined ? String(cameraId) : ""
   );
-  const [conditionTag, setConditionTag] = useState<CommentConditionTag | null>(null);
   const [content, setContent] = useState("");
+  const [showAll, setShowAll] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -110,7 +102,6 @@ export function TrafficComments({
         camera_id: targetCameraId,
         author_name: user ? undefined : trimmedGuest,
         content: trimmedContent,
-        condition_tag: conditionTag,
       });
       if (!user && typeof window !== "undefined") {
         try {
@@ -120,7 +111,6 @@ export function TrafficComments({
         }
       }
       setContent("");
-      setConditionTag(null);
       await mutate((prev) => [created, ...(prev ?? [])], { revalidate: true });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Gagal mengirim komentar.");
@@ -222,7 +212,7 @@ export function TrafficComments({
                 type="text"
                 value={guestName}
                 onChange={(e) => setGuestName(e.target.value)}
-                placeholder="Nama Anda (Tamu)"
+                placeholder="Nama Anda"
                 maxLength={80}
                 required
                 className="w-full rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
@@ -250,32 +240,6 @@ export function TrafficComments({
               </select>
             </div>
           )}
-        </div>
-
-        {/* Tag Kondisi Opsional */}
-        <div className="flex flex-wrap items-center gap-1">
-          {!embedded && (
-            <span className="text-[11px] font-medium text-slate-600 mr-1">Kondisi (opsional):</span>
-          )}
-          {CONDITION_TAGS.map((tag) => {
-            const active = conditionTag === tag.value;
-            return (
-              <button
-                key={tag.value}
-                type="button"
-                onClick={() => setConditionTag(active ? null : tag.value)}
-                className={cn(
-                  "rounded-full border font-medium transition cursor-pointer",
-                  embedded ? "px-2 py-0.5 text-[10px]" : "px-2.5 py-0.5 text-[11px]",
-                  active
-                    ? cn(tag.badgeClass, "ring-1 ring-offset-1 ring-zinc-400")
-                    : "border-zinc-200 bg-white text-slate-600 hover:bg-zinc-100"
-                )}
-              >
-                {tag.label}
-              </button>
-            );
-          })}
         </div>
 
         <div>
@@ -335,100 +299,95 @@ export function TrafficComments({
           </p>
         </div>
       ) : (
-        <ul
-          className={cn(
-            "space-y-2",
-            embedded ? "max-h-56 overflow-y-auto pr-1" : compact && "max-h-96 overflow-y-auto pr-1"
-          )}
-        >
-          {comments.map((item) => {
-            const tagMeta = CONDITION_TAGS.find((t) => t.value === item.condition_tag);
-            const canDelete = Boolean(
-              user && (user.role === "admin" || (item.user_id !== null && user.id === item.user_id))
-            );
+        <div className="space-y-2">
+          <ul
+            className={cn(
+              "space-y-2",
+              showAll && (embedded ? "max-h-64 overflow-y-auto pr-1" : compact && "max-h-96 overflow-y-auto pr-1")
+            )}
+          >
+            {(showAll ? comments : comments.slice(0, 1)).map((item) => {
+              const canDelete = Boolean(
+                user && (user.role === "admin" || (item.user_id !== null && user.id === item.user_id))
+              );
 
-            return (
-              <li
-                key={item.id}
-                className="rounded-lg border border-zinc-200/80 bg-white p-3 transition hover:border-zinc-300"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span
-                      className={cn(
-                        "grid size-7 shrink-0 place-items-center rounded-full text-[11px] font-bold",
-                        item.is_verified_user
-                          ? "bg-emerald-100 text-emerald-800"
-                          : "bg-zinc-100 text-zinc-700"
-                      )}
-                    >
-                      {initials(item.author_name)}
-                    </span>
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-xs font-semibold text-zinc-900 truncate">
-                          {item.author_name}
-                        </span>
-                        {item.author_role === "admin" ? (
-                          <span className="inline-flex items-center gap-0.5 rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 border border-blue-200">
-                            <ShieldCheck size={10} aria-hidden="true" />
-                            Admin
-                          </span>
-                        ) : item.is_verified_user ? (
-                          <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 border border-emerald-200">
-                            Pengguna
-                          </span>
-                        ) : (
-                          <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-600">
-                            Tamu
-                          </span>
+              return (
+                <li
+                  key={item.id}
+                  className="rounded-lg border border-zinc-200/80 bg-white p-3 transition hover:border-zinc-300"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className={cn(
+                          "grid size-7 shrink-0 place-items-center rounded-full text-[11px] font-bold",
+                          item.is_verified_user
+                            ? "bg-emerald-100 text-emerald-800"
+                            : "bg-zinc-100 text-zinc-700"
                         )}
-                        {tagMeta && (
-                          <span
-                            className={cn(
-                              "rounded-full border px-2 py-0.5 text-[10px] font-semibold",
-                              tagMeta.badgeClass
-                            )}
-                          >
-                            {tagMeta.label}
+                      >
+                        {initials(item.author_name)}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-semibold text-zinc-900 truncate">
+                            {item.author_name}
                           </span>
-                        )}
+                          {item.author_role === "admin" && (
+                            <span className="inline-flex items-center gap-0.5 rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700 border border-blue-200">
+                              <ShieldCheck size={10} aria-hidden="true" />
+                              Admin
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-500">{dateTime(item.created_at)}</p>
                       </div>
-                      <p className="text-[11px] text-slate-500">{dateTime(item.created_at)}</p>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      {cameraId === undefined && item.camera_id !== null && item.camera_name && (
+                        <Link
+                          href={`/cctv/${item.camera_id}`}
+                          className="rounded-md border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-zinc-100 hover:text-slate-900 transition"
+                        >
+                          {cleanCameraName(item.camera_name)}
+                        </Link>
+                      )}
+                      {canDelete && (
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(item.id)}
+                          disabled={deletingId === item.id}
+                          title="Hapus komentar"
+                          aria-label="Hapus komentar"
+                          className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition cursor-pointer disabled:opacity-40"
+                        >
+                          <Trash2 size={13} aria-hidden="true" />
+                        </button>
+                      )}
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
-                    {cameraId === undefined && item.camera_id !== null && item.camera_name && (
-                      <Link
-                        href={`/cctv/${item.camera_id}`}
-                        className="rounded-md border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-zinc-100 hover:text-slate-900 transition"
-                      >
-                        {cleanCameraName(item.camera_name)}
-                      </Link>
-                    )}
-                    {canDelete && (
-                      <button
-                        type="button"
-                        onClick={() => handleDelete(item.id)}
-                        disabled={deletingId === item.id}
-                        title="Hapus komentar"
-                        aria-label="Hapus komentar"
-                        className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 transition cursor-pointer disabled:opacity-40"
-                      >
-                        <Trash2 size={13} aria-hidden="true" />
-                      </button>
-                    )}
-                  </div>
-                </div>
+                  <p className="mt-2 pl-9.5 text-xs sm:text-[13px] leading-relaxed text-slate-800 whitespace-pre-wrap break-words">
+                    {item.content}
+                  </p>
+                </li>
+              );
+            })}
+          </ul>
 
-                <p className="mt-2 pl-9.5 text-xs sm:text-[13px] leading-relaxed text-slate-800 whitespace-pre-wrap break-words">
-                  {item.content}
-                </p>
-              </li>
-            );
-          })}
-        </ul>
+          {comments.length > 1 && (
+            <button
+              type="button"
+              onClick={() => setShowAll((prev) => !prev)}
+              className="w-full rounded-md border border-zinc-200 bg-zinc-50 py-1.5 text-xs font-medium text-[#003087] hover:bg-zinc-100 transition cursor-pointer"
+            >
+              {showAll
+                ? "Tampilkan lebih sedikit"
+                : `Lihat semua komentar (${comments.length})`}
+            </button>
+          )}
+        </div>
       )}
     </section>
   );
