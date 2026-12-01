@@ -29,7 +29,7 @@ import { PALEMBANG_CENTER } from "@/lib/map-utils";
 import type { Camera, TrafficCurrent, TrafficStatus } from "@/lib/types";
 import { cleanCameraName, cn, fiveMinuteWindowLabel } from "@/lib/utils";
 
-type BasemapId = "osm" | "voyager" | "satellite";
+type BasemapId = "osm" | "satellite";
 type FilterStatus = "ALL" | TrafficStatus;
 
 const BASEMAPS: Record<
@@ -40,12 +40,6 @@ const BASEMAPS: Record<
     label: "OpenStreet",
     url: "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-    maxZoom: 19,
-  },
-  voyager: {
-    label: "Peta Jalan",
-    url: "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png",
-    attribution: '&copy; <a href="https://carto.com/attributions">CARTO</a>',
     maxZoom: 19,
   },
   satellite: {
@@ -565,7 +559,7 @@ export default function PalembangCctvMap({
         className="absolute bottom-3 right-3 z-[450] inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white p-1 shadow-md"
       >
         <Layers size={13} className="ml-1.5 mr-0.5 text-slate-500 hidden sm:block" aria-hidden="true" />
-        {(["osm", "voyager", "satellite"] as const).map((id) => (
+        {(["osm", "satellite"] as const).map((id) => (
           <button
             key={id}
             type="button"

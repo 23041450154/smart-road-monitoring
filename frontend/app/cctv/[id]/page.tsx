@@ -291,7 +291,7 @@ export default function CameraDetailPage() {
         </div>
 
         {/* Unified Operational Telemetry Panel */}
-        <div className="rounded-lg border border-slate-200 bg-white flex flex-col justify-between">
+        <div className="rounded-lg border border-slate-200 bg-white flex flex-col">
           <div className="p-5 border-b border-slate-200">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-medium text-slate-600">
@@ -324,7 +324,7 @@ export default function CameraDetailPage() {
             </div>
           </div>
 
-          <div className="divide-y divide-slate-100 flex-1">
+          <div className="divide-y divide-slate-100">
             {vehicles.map(([label, value, Icon]) => (
               <div
                 key={label}
@@ -340,6 +340,8 @@ export default function CameraDetailPage() {
               </div>
             ))}
           </div>
+
+          <TrafficComments cameraId={camera.id} cameraName={camera.name} compact embedded />
         </div>
       </div>
 
@@ -617,8 +619,6 @@ export default function CameraDetailPage() {
           </div>
         </div>
       </section>
-
-      <TrafficComments cameraId={camera.id} cameraName={camera.name} />
     </div>
   );
 }

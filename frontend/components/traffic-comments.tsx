@@ -20,6 +20,7 @@ interface TrafficCommentsProps {
   cameraName?: string;
   cameras?: CameraOption[];
   compact?: boolean;
+  embedded?: boolean;
 }
 
 const CONDITION_TAGS: Array<{ value: CommentConditionTag; label: string; badgeClass: string }> = [
@@ -44,6 +45,7 @@ export function TrafficComments({
   cameraName,
   cameras,
   compact = false,
+  embedded = false,
 }: TrafficCommentsProps) {
   const { user } = useAuth();
   const [guestName, setGuestName] = useState("");
@@ -143,33 +145,65 @@ export function TrafficComments({
   }
 
   return (
-    <section className="rounded-xl border border-zinc-200 bg-white p-4 sm:p-5 shadow-xs space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-zinc-100 pb-3">
-        <div className="flex items-center gap-2.5">
-          <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200/70">
-            <MessageSquare size={15} aria-hidden="true" />
-          </span>
-          <div>
-            <h2 className="text-sm sm:text-base font-semibold tracking-tight text-zinc-900">
-              {cameraId !== undefined
-                ? `Laporan & Komentar Warga — ${cleanCameraName(cameraName ?? "") || "Lokasi CCTV"}`
-                : "Laporan & Komentar Warga Terbaru"}
+    <section
+      className={
+        embedded
+          ? "border-t border-slate-200 p-4 space-y-3"
+          : "rounded-xl border border-zinc-200 bg-white p-4 sm:p-5 shadow-xs space-y-4"
+      }
+    >
+      <div
+        className={cn(
+          "flex items-center justify-between gap-2",
+          embedded ? "pb-1" : "flex-col sm:flex-row sm:items-center border-b border-zinc-100 pb-3"
+        )}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          {!embedded && (
+            <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200/70">
+              <MessageSquare size={15} aria-hidden="true" />
+            </span>
+          )}
+          <div className="min-w-0">
+            <h2
+              className={cn(
+                "font-semibold tracking-tight text-zinc-900",
+                embedded ? "text-xs flex items-center gap-1.5" : "text-sm sm:text-base"
+              )}
+            >
+              {embedded && <MessageSquare size={13} className="text-emerald-700 shrink-0" aria-hidden="true" />}
+              <span className="truncate">
+                {embedded
+                  ? "Komentar Warga"
+                  : cameraId !== undefined
+                  ? `Laporan & Komentar Warga — ${cleanCameraName(cameraName ?? "") || "Lokasi CCTV"}`
+                  : "Laporan & Komentar Warga Terbaru"}
+              </span>
             </h2>
-            <p className="text-xs text-slate-600">
-              {cameraId !== undefined
-                ? "Bagikan kondisi lalu lintas aktual di titik ini untuk membantu pengendara lain."
-                : "Pantauan dan komentar langsung dari pengguna di ruas jalan Kota Palembang."}
-            </p>
+            {!embedded && (
+              <p className="text-xs text-slate-600">
+                {cameraId !== undefined
+                  ? "Bagikan kondisi lalu lintas aktual di titik ini untuk membantu pengendara lain."
+                  : "Pantauan dan komentar langsung dari pengguna di ruas jalan Kota Palembang."}
+              </p>
+            )}
           </div>
         </div>
 
-        <span className="inline-flex items-center gap-1.5 self-start sm:self-auto rounded-full border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-[11px] font-medium text-slate-700">
-          <span>{comments?.length ?? 0} komentar</span>
+        <span className="inline-flex items-center gap-1 shrink-0 rounded-full border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+          <span>{comments?.length ?? 0}</span>
+          {!embedded && <span>komentar</span>}
         </span>
       </div>
 
       {/* Form Komentar */}
-      <form onSubmit={handleSubmit} className="rounded-lg border border-zinc-200/80 bg-zinc-50/70 p-3.5 space-y-3">
+      <form
+        onSubmit={handleSubmit}
+        className={cn(
+          "rounded-lg border border-zinc-200/80 bg-zinc-50/70",
+          embedded ? "p-2.5 space-y-2" : "p-3.5 space-y-3"
+        )}
+      >
         <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
           {user ? (
             <div className="inline-flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs text-emerald-900">
@@ -219,8 +253,10 @@ export function TrafficComments({
         </div>
 
         {/* Tag Kondisi Opsional */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="text-[11px] font-medium text-slate-600 mr-1">Kondisi (opsional):</span>
+        <div className="flex flex-wrap items-center gap-1">
+          {!embedded && (
+            <span className="text-[11px] font-medium text-slate-600 mr-1">Kondisi (opsional):</span>
+          )}
           {CONDITION_TAGS.map((tag) => {
             const active = conditionTag === tag.value;
             return (
@@ -229,7 +265,8 @@ export function TrafficComments({
                 type="button"
                 onClick={() => setConditionTag(active ? null : tag.value)}
                 className={cn(
-                  "rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition cursor-pointer",
+                  "rounded-full border font-medium transition cursor-pointer",
+                  embedded ? "px-2 py-0.5 text-[10px]" : "px-2.5 py-0.5 text-[11px]",
                   active
                     ? cn(tag.badgeClass, "ring-1 ring-offset-1 ring-zinc-400")
                     : "border-zinc-200 bg-white text-slate-600 hover:bg-zinc-100"
@@ -249,11 +286,11 @@ export function TrafficComments({
             id={`comment-body-${cameraId ?? "city"}`}
             value={content}
             onChange={(e) => setContent(e.target.value)}
-            placeholder="Tulis info kondisi jalan, antrean, genangan, atau catatan lalu lintas..."
-            rows={compact ? 2 : 3}
+            placeholder="Tulis kondisi jalan di titik ini..."
+            rows={embedded || compact ? 2 : 3}
             maxLength={600}
             required
-            className="w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none resize-y"
+            className="w-full rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none resize-y"
           />
         </div>
 
@@ -286,14 +323,24 @@ export function TrafficComments({
           ))}
         </div>
       ) : comments.length === 0 ? (
-        <div className="rounded-lg border border-dashed border-zinc-200 bg-zinc-50/50 py-6 text-center">
+        <div
+          className={cn(
+            "rounded-lg border border-dashed border-zinc-200 bg-zinc-50/50 text-center",
+            embedded ? "py-4 px-2" : "py-6"
+          )}
+        >
           <p className="text-xs font-medium text-slate-700">Belum ada komentar untuk saat ini.</p>
           <p className="text-[11px] text-slate-500 mt-0.5">
             Jadilah yang pertama melaporkan kondisi lalu lintas di sini.
           </p>
         </div>
       ) : (
-        <ul className={cn("space-y-2.5", compact && "max-h-96 overflow-y-auto pr-1")}>
+        <ul
+          className={cn(
+            "space-y-2",
+            embedded ? "max-h-56 overflow-y-auto pr-1" : compact && "max-h-96 overflow-y-auto pr-1"
+          )}
+        >
           {comments.map((item) => {
             const tagMeta = CONDITION_TAGS.find((t) => t.value === item.condition_tag);
             const canDelete = Boolean(
