@@ -1,10 +1,11 @@
 "use client";
 
-import { Activity, ArrowRight, ExternalLink, Gauge, LayoutGrid, Map as MapIcon, MapPin, Maximize2, Plus, Radio, Search, X } from "lucide-react";
+import { Activity, ArrowRight, ExternalLink, Gauge, LayoutGrid, Map as MapIcon, MapPin, Maximize2, MessageSquare, Plus, Radio, Search, X } from "lucide-react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import useSWR from "swr";
+import { TrafficComments } from "@/components/traffic-comments";
 import { ErrorState, LoadingCards, StatusBadge } from "@/components/ui";
 import { fetcher, mutateApi } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
@@ -344,6 +345,14 @@ export default function CctvPage() {
             </button>
           </div>
 
+          <a
+            href="#komentar-warga"
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-white/25 bg-white/10 px-3 py-1.5 text-xs font-semibold text-white hover:bg-white/20 transition-colors"
+          >
+            <MessageSquare size={14} aria-hidden="true" />
+            <span>Beri Masukan</span>
+          </a>
+
           {isAdmin && (
             <button
               type="button"
@@ -588,6 +597,20 @@ export default function CctvPage() {
             </div>
           )}
         </>
+      )}
+
+      {cameras && (
+        <TrafficComments
+          id="komentar-warga"
+          title="Terima Kasih Sudah Pakai LAJU Palembang"
+          subtitle="Kalau ada saran fitur, info lalu lintas, atau hal yang perlu dibenahi, yuk bagikan komentar kamu di sini."
+          cameras={cameras.map((cam) => ({
+            id: cam.id,
+            name: cam.name,
+            road_name: cam.road_name,
+          }))}
+          compact
+        />
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-600">
