@@ -19,6 +19,7 @@ import {
 } from "recharts";
 import { EmptyState, ErrorState, StatusBadge, TrendView } from "@/components/ui";
 import { MapPanel } from "@/components/map-panel";
+import { TrafficComments } from "@/components/traffic-comments";
 import { fetcher, getStreamUrl } from "@/lib/api";
 import type {
   Camera,
@@ -616,6 +617,8 @@ export default function CameraDetailPage() {
           </div>
         </div>
       </section>
+
+      <TrafficComments cameraId={camera.id} cameraName={camera.name} />
     </div>
   );
 }

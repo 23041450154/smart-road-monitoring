@@ -15,6 +15,7 @@ import {
 import { useMemo, useState } from "react";
 import useSWR from "swr";
 import { TrafficCharts } from "@/components/traffic-charts";
+import { TrafficComments } from "@/components/traffic-comments";
 import {
   ErrorState,
   LoadingCards,
@@ -525,6 +526,16 @@ export default function Dashboard() {
           <div className="pt-0.5">
             <TrafficCharts traffic={traffic} />
           </div>
+
+          {/* Laporan & Komentar Warga */}
+          <TrafficComments
+            cameras={traffic.map((t) => ({
+              id: t.camera_id,
+              name: t.camera_name,
+              road_name: t.road_name,
+            }))}
+            compact
+          />
         </>
       )}
     </div>

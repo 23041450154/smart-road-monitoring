@@ -236,3 +236,19 @@ export interface AdminStats {
   active_cameras: number;
   verified_users?: number;
 }
+
+export type CommentConditionTag = "LANCAR" | "PADAT" | "MACET" | "INSIDEN" | "BANJIR";
+
+export interface CommentItem {
+  id: number;
+  camera_id: number | null;
+  camera_name: string | null;
+  road_name: string | null;
+  user_id: number | null;
+  author_name: string;
+  author_role: string;
+  is_verified_user: boolean;
+  content: string;
+  condition_tag: CommentConditionTag | null;
+  created_at: string;
+}

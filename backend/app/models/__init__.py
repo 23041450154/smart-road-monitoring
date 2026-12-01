@@ -1,5 +1,6 @@
 from app.models.entities import (
     Camera,
+    Comment,
     EmailVerification,
     Pothole,
     PotholeStatus,
@@ -15,6 +16,7 @@ from app.models.entities import (
 
 __all__ = [
     "Camera",
+    "Comment",
     "EmailVerification",
     "Pothole",
     "PotholeStatus",

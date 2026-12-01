@@ -389,3 +389,29 @@ class WhatsAppTestResponse(BaseModel):
     message: str
     delivery_channel: str = "whatsapp"
     simulated_status: str = "delivered_to_outbox"
+
+
+CommentConditionTag = Literal["LANCAR", "PADAT", "MACET", "INSIDEN", "BANJIR"]
+
+
+class CommentCreate(BaseModel):
+    camera_id: int | None = None
+    author_name: str | None = Field(default=None, max_length=80)
+    content: str = Field(min_length=2, max_length=600)
+    condition_tag: CommentConditionTag | None = None
+
+
+class CommentRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    camera_id: int | None = None
+    camera_name: str | None = None
+    road_name: str | None = None
+    user_id: int | None = None
+    author_name: str
+    author_role: str = "guest"
+    is_verified_user: bool = False
+    content: str
+    condition_tag: CommentConditionTag | None = None
+    created_at: datetime
