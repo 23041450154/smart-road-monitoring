@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Bike, Bus, Car, ExternalLink, Maximize2, Minimize2, Truck } from "lucide-react";
+import { Bike, Bus, Car, ExternalLink, Gauge, Maximize2, Minimize2, Truck } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import useSWR from "swr";
@@ -282,6 +282,11 @@ export default function CameraDetailPage() {
                 <span>
                   Total 5 Menit ({fiveMinuteWindowLabel(currentData.timestamp)}): <b className="text-emerald-400 tabular">{currentData.rolling_5_minute} kend ({currentData.vehicles_per_minute}/mnt)</b>
                 </span>
+                {currentData.avg_speed_kmh != null && (
+                  <span>
+                    Laju Kendaraan: <b className="text-sky-300 tabular">{Math.round(currentData.avg_speed_kmh)} km/jam</b>
+                  </span>
+                )}
               </div>
               <span className="hidden sm:inline text-slate-300 text-[11px]">
                 Tekan Esc atau klik dua kali untuk keluar
@@ -333,6 +338,17 @@ export default function CameraDetailPage() {
                   </a>
                 )}
               </span>
+            </div>
+            <div className="mt-3 flex items-center justify-between rounded-md border border-slate-200 bg-slate-50 px-3 py-2">
+              <div className="flex items-center gap-2 text-xs font-medium text-slate-700">
+                <Gauge size={14} aria-hidden="true" className="text-[#003087]" />
+                <span>Estimasi Kecepatan</span>
+              </div>
+              <strong className="text-sm font-bold text-slate-900 tabular">
+                {currentData.avg_speed_kmh != null
+                  ? `${Math.round(currentData.avg_speed_kmh)} km/jam`
+                  : "Menghitung..."}
+              </strong>
             </div>
           </div>
 

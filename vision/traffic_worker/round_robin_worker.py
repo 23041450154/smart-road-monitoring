@@ -67,6 +67,7 @@ def save_camera_window(
     events: list[tuple[Track, str]],
     sample_duration_seconds: float,
     avg_speed_px: float | None = None,
+    avg_speed_kmh: float | None = None,
     avg_occupancy: float | None = None,
     stopped_ratio: float | None = None,
 ) -> None:
@@ -107,6 +108,7 @@ def save_camera_window(
             total_count=total,
             sample_duration_seconds=round(sample_duration_seconds, 2),
             avg_speed_px=avg_speed_px,
+            avg_speed_kmh=avg_speed_kmh,
             avg_occupancy=avg_occupancy,
             stopped_ratio=stopped_ratio,
             congestion_score=result.score,
@@ -134,7 +136,11 @@ def save_camera_window(
         total,
         sample_duration_seconds,
         effective_5min_smp,
-        f"{avg_speed_px:.1f}px/s" if avg_speed_px is not None else "-",
+        (
+            f"{avg_speed_kmh:.1f}km/j"
+            if avg_speed_kmh is not None
+            else (f"{avg_speed_px:.1f}px/s" if avg_speed_px is not None else "-")
+        ),
         f"{avg_occupancy:.1f}" if avg_occupancy is not None else "-",
         result.status.value,
         result.score,
@@ -195,6 +201,7 @@ def sample_camera(
             confidence=confidence,
             device="cpu",
             exclusion_zones=exclusion_zones,
+            camera_id=camera.id,
         )
         counter = LineCrossingCounter(camera.counting_line or [[0.1, 0.55], [0.9, 0.55]])
         flow_meter = TrafficFlowMeter()
@@ -267,6 +274,7 @@ def sample_camera(
                         events,
                         window_duration,
                         avg_speed_px=avg_speed_px,
+                        avg_speed_kmh=flow_meter.last_avg_speed_kmh,
                         avg_occupancy=avg_occupancy,
                         stopped_ratio=stopped_ratio,
                     )
@@ -290,6 +298,7 @@ def sample_camera(
                     events,
                     max(1.0, elapsed_rem),
                     avg_speed_px=avg_speed_px,
+                    avg_speed_kmh=flow_meter.last_avg_speed_kmh,
                     avg_occupancy=avg_occupancy,
                     stopped_ratio=stopped_ratio,
                 )

@@ -178,6 +178,7 @@ def _annotate_frame(
     counts: Counter[str],
     rolling_5m_total: int | None = None,
     rolling_5m_vpm: float | None = None,
+    avg_speed_kmh: float | None = None,
     is_fallback: bool = False,
 ) -> None:
     h, w = frame.shape[:2]
@@ -239,12 +240,16 @@ def _annotate_frame(
                 "truck": "TRUK",
             }.get(track.vehicle_type, track.vehicle_type.upper())
             raw_id = track.tracker_id.replace("vehicle_", "")
+            spd = getattr(track, "speed_kmh", None)
 
             if area >= 400 and bh >= 18:
-                tag = f"{vehicle_label} #{raw_id}"
+                if spd is not None:
+                    tag = f"{vehicle_label} #{raw_id} {int(round(spd))} km/j"
+                else:
+                    tag = f"{vehicle_label} #{raw_id}"
                 font_scale = 0.36
             else:
-                tag = f"#{raw_id}"
+                tag = f"{int(round(spd))}km/j" if spd is not None else f"#{raw_id}"
                 font_scale = 0.30
 
             # Compact, crisp modern tag styling
@@ -280,10 +285,11 @@ def _annotate_frame(
     wib_now = datetime.now(UTC) + timedelta(hours=7)
     wib_start = wib_now - timedelta(minutes=5)
     win_str = f"{wib_start.strftime('%H:%M')}-{wib_now.strftime('%H:%M')} WIB"
+    speed_hud = f" | Laju: {avg_speed_kmh:.0f} km/j" if avg_speed_kmh is not None else ""
     hud = (
-        f"YOLO LIVE ({win_str}) | Akumulasi 5 Mnt: {total_5} kend ({vpm_val}/mnt) | "
-        f"Motor: {counts['motorcycle']}, Mobil: {counts['car']}, "
-        f"Bus: {counts['bus']}, Truk: {counts['truck']}"
+        f"YOLO LIVE ({win_str}) | 5 Mnt: {total_5} kend ({vpm_val}/mnt){speed_hud} | "
+        f"Mtr:{counts['motorcycle']} Mbl:{counts['car']} "
+        f"Bus:{counts['bus']} Trk:{counts['truck']}"
     )
     cv2.rectangle(frame, (0, h - 24), (w, h), (12, 29, 26), -1)
     cv2.putText(
@@ -575,6 +581,7 @@ def _async_save_window(
     events: list[tuple[Track, str]],
     sample_duration_seconds: float,
     avg_speed_px: float | None = None,
+    avg_speed_kmh: float | None = None,
     avg_occupancy: float | None = None,
     stopped_ratio: float | None = None,
     worker: "CameraStreamWorker | None" = None,
@@ -609,6 +616,7 @@ def _async_save_window(
                     events,
                     sample_duration_seconds=sample_duration_seconds,
                     avg_speed_px=avg_speed_px,
+                    avg_speed_kmh=avg_speed_kmh,
                     avg_occupancy=avg_occupancy,
                     stopped_ratio=stopped_ratio,
                 )
@@ -691,6 +699,7 @@ class CameraStreamWorker:
             confidence=0.12,
             device="cpu",
             exclusion_zones=self.exclusion_zones,
+            camera_id=self.camera_id,
         )
         counter = LineCrossingCounter(self.counting_line)
         flow_meter = TrafficFlowMeter()
@@ -818,6 +827,7 @@ class CameraStreamWorker:
                                     is_stationary=tr.is_stationary,
                                     hits=tr.hits,
                                     has_moved=tr.has_moved,
+                                    speed_kmh=tr.speed_kmh,
                                 )
                             )
                         else:
@@ -833,6 +843,7 @@ class CameraStreamWorker:
                 if now - last_db_save >= 15.0:
                     window_duration = max(1.0, now - last_db_save)
                     avg_speed_px, avg_occupancy, stopped_ratio = flow_meter.snapshot_and_reset()
+                    avg_speed_kmh = flow_meter.last_avg_speed_kmh
                     if window_counts or events or avg_occupancy is not None:
                         save_c = Counter(window_counts)
                         save_e = list(events)
@@ -844,6 +855,7 @@ class CameraStreamWorker:
                                 save_e,
                                 window_duration,
                                 avg_speed_px,
+                                avg_speed_kmh,
                                 avg_occupancy,
                                 stopped_ratio,
                                 self,
@@ -893,6 +905,7 @@ class CameraStreamWorker:
                         active_counts,
                         rolling_5m_total=rolling_5m_total,
                         rolling_5m_vpm=rolling_5m_vpm,
+                        avg_speed_kmh=flow_meter.current_avg_speed_kmh,
                         is_fallback=reader.is_fallback,
                     )
 

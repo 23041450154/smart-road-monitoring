@@ -60,6 +60,7 @@ class SnapshotRead(BaseModel):
     total_count: int
     sample_duration_seconds: float | None = None
     avg_speed_px: float | None = None
+    avg_speed_kmh: float | None = None
     avg_occupancy: float | None = None
     stopped_ratio: float | None = None
     congestion_score: float
@@ -151,6 +152,7 @@ class TrafficCurrent(BaseModel):
     smp_5_minute: float = 0.0
     vc_ratio: float = 0.0
     avg_speed_px: float | None = None
+    avg_speed_kmh: float | None = None
     avg_occupancy: float | None = None
     congestion_score: float = 0
     traffic_status: TrafficStatus = TrafficStatus.LANCAR
@@ -163,6 +165,7 @@ class TrafficSummary(BaseModel):
     vehicles_last_5_minutes: int
     congested_roads: int
     detected_potholes: int
+    avg_speed_kmh: float | None = None
     total_users: int = 0
     total_routes: int = 0
     active_users: int = 0

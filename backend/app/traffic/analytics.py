@@ -254,6 +254,7 @@ def camera_metrics(db: Session, camera: Camera, now: datetime | None = None) -> 
     vehicles_per_minute = round(total_5 / 5.0, 1) if total_5 > 0 else 0.0
 
     avg_speed_px = _weighted_avg_metric(recent_5, "avg_speed_px")
+    avg_speed_kmh = _weighted_avg_metric(recent_5, "avg_speed_kmh")
     avg_occupancy = _weighted_avg_metric(recent_5, "avg_occupancy")
     stopped_ratio = _weighted_avg_metric(recent_5, "stopped_ratio")
 
@@ -304,6 +305,7 @@ def camera_metrics(db: Session, camera: Camera, now: datetime | None = None) -> 
         smp_5_minute=smp_5,
         vc_ratio=vc_ratio,
         avg_speed_px=avg_speed_px,
+        avg_speed_kmh=round(avg_speed_kmh, 1) if avg_speed_kmh is not None else None,
         avg_occupancy=avg_occupancy,
         congestion_score=classification.score,
         traffic_status=classification.status,

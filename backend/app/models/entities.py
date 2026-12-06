@@ -138,6 +138,7 @@ class TrafficSnapshot(Base):
     total_count: Mapped[int] = mapped_column(Integer, default=0)
     sample_duration_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
     avg_speed_px: Mapped[float | None] = mapped_column(Float, nullable=True)
+    avg_speed_kmh: Mapped[float | None] = mapped_column(Float, nullable=True)
     avg_occupancy: Mapped[float | None] = mapped_column(Float, nullable=True)
     stopped_ratio: Mapped[float | None] = mapped_column(Float, nullable=True)
     congestion_score: Mapped[float] = mapped_column(Float, default=0)

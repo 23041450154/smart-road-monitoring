@@ -512,6 +512,11 @@ export default function PalembangCctvMap({
                     kendaraan ({selectedTraffic?.vehicles_per_minute ?? 0}/mnt)
                   </span>
                 </p>
+                {selectedTraffic?.avg_speed_kmh != null && (
+                  <p className="text-[11px] font-medium text-[#003087] tabular">
+                    Estimasi laju: {Math.round(selectedTraffic.avg_speed_kmh)} km/jam
+                  </p>
+                )}
               </div>
               <StatusBadge status={selectedTraffic?.traffic_status ?? "LANCAR"} />
             </div>

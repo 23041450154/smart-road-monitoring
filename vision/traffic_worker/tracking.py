@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from vision.traffic_worker.detection import VEHICLE_CLASSES
+from vision.traffic_worker.speed import VehicleSpeedEstimator
 
 _GLOBAL_MODELS: dict[str, Any] = {}
 _MODEL_LOCK = threading.Lock()
@@ -22,6 +23,7 @@ class Track:
     is_stationary: bool = False
     hits: int = 1
     has_moved: bool = False
+    speed_kmh: float | None = None
 
     @property
     def center(self) -> tuple[float, float]:
@@ -339,6 +341,7 @@ class YoloByteTrackProcessor:
         confidence: float = 0.12,
         device: str = "cpu",
         exclusion_zones: list[list[tuple[float, float]]] | None = None,
+        camera_id: int | None = None,
     ) -> None:
         try:
             from ultralytics import YOLO
@@ -368,6 +371,10 @@ class YoloByteTrackProcessor:
         self.confidence = confidence
         self.device = device
         self.exclusion_zones = exclusion_zones or []
+        self.camera_id = camera_id
+        self._speed_estimator: VehicleSpeedEstimator | None = VehicleSpeedEstimator(
+            camera_id=camera_id
+        )
         self._next_id: int = 1
         # Map canonical tracker_id -> dict state
         self._active_tracks: dict[str, dict[str, Any]] = {}
@@ -709,6 +716,19 @@ class YoloByteTrackProcessor:
             # Canonical vehicle type from consensus majority voting across track lifetime
             canonical_type = class_votes.most_common(1)[0][0]
 
+            speed_estimator = getattr(self, "_speed_estimator", None)
+            speed_kmh: float | None = None
+            if speed_estimator is not None:
+                speed_kmh = speed_estimator.update(
+                    cid,
+                    box,
+                    canonical_type,
+                    fw,
+                    fh,
+                    now,
+                    is_stationary=is_stationary,
+                )
+
             self._active_tracks[cid] = {
                 "canonical_id": cid,
                 "box": box,
@@ -728,6 +748,7 @@ class YoloByteTrackProcessor:
                 "anchor_center": anchor_center,
                 "anchor_time": anchor_time,
                 "is_stationary": is_stationary,
+                "speed_kmh": speed_kmh,
             }
 
             tracks.append(
@@ -740,6 +761,7 @@ class YoloByteTrackProcessor:
                     is_stationary=is_stationary,
                     hits=hits,
                     has_moved=has_moved,
+                    speed_kmh=speed_kmh,
                 )
             )
 
@@ -779,6 +801,7 @@ class YoloByteTrackProcessor:
                         is_stationary=False,
                         hits=tinfo.get("hits", 1),
                         has_moved=bool(tinfo.get("has_moved", False)),
+                        speed_kmh=tinfo.get("speed_kmh"),
                     )
                 )
 
@@ -790,6 +813,9 @@ class YoloByteTrackProcessor:
                 stationary_mem if info.get("is_stationary", False) else self._reid_memory_seconds
             )
         }
+        speed_estimator = getattr(self, "_speed_estimator", None)
+        if speed_estimator is not None:
+            speed_estimator.prune(now)
         if len(self._bytetrack_remap) > 500:
             active_cids = set(self._active_tracks.keys())
             self._bytetrack_remap = {
@@ -945,9 +971,18 @@ class TrafficFlowMeter:
 
     def __init__(self) -> None:
         self._speed_samples: list[float] = []
+        self._speed_kmh_samples: list[float] = []
         self._occupancy_samples: list[int] = []
         self._stopped_count: int = 0
         self._vehicle_observations: int = 0
+        self.last_avg_speed_kmh: float | None = None
+
+    @property
+    def current_avg_speed_kmh(self) -> float | None:
+        if not self._speed_kmh_samples:
+            return self.last_avg_speed_kmh
+        recent = self._speed_kmh_samples[-40:]
+        return round(sum(recent) / len(recent), 1)
 
     def update(self, tracks: list[Track], frame_width: int = 640) -> None:
         road_tracks = [t for t in tracks if getattr(t, "has_moved", False)]
@@ -960,6 +995,9 @@ class TrafficFlowMeter:
             vx, vy = track.velocity
             speed_px_sec = math.hypot(vx, vy) * 10.0 * scale
             self._speed_samples.append(speed_px_sec)
+            spd_kmh = getattr(track, "speed_kmh", None)
+            if spd_kmh is not None and math.isfinite(spd_kmh):
+                self._speed_kmh_samples.append(float(spd_kmh))
             self._vehicle_observations += 1
             if getattr(track, "is_stationary", False) or speed_px_sec < 18.0:
                 self._stopped_count += 1
@@ -969,6 +1007,11 @@ class TrafficFlowMeter:
         avg_speed = (
             round(sum(self._speed_samples) / len(self._speed_samples), 2)
             if self._speed_samples
+            else None
+        )
+        avg_speed_kmh = (
+            round(sum(self._speed_kmh_samples) / len(self._speed_kmh_samples), 1)
+            if self._speed_kmh_samples
             else None
         )
         avg_occ = (
@@ -981,7 +1024,9 @@ class TrafficFlowMeter:
             if self._vehicle_observations > 0
             else None
         )
+        self.last_avg_speed_kmh = avg_speed_kmh
         self._speed_samples.clear()
+        self._speed_kmh_samples.clear()
         self._occupancy_samples.clear()
         self._stopped_count = 0
         self._vehicle_observations = 0

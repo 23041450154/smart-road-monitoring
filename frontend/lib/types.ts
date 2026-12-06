@@ -30,6 +30,7 @@ export interface TrafficCurrent {
   vehicles_per_minute: number;
   rolling_5_minute: number;
   rolling_15_minute: number;
+  avg_speed_kmh?: number | null;
   congestion_score: number;
   traffic_status: TrafficStatus;
   trend: Trend;
@@ -41,6 +42,7 @@ export interface Summary {
   vehicles_last_5_minutes: number;
   congested_roads: number;
   detected_potholes: number;
+  avg_speed_kmh?: number | null;
   total_users?: number;
   total_routes?: number;
   active_users?: number;
@@ -57,6 +59,7 @@ export interface Snapshot {
   bus_count: number;
   truck_count: number;
   total_count: number;
+  avg_speed_kmh?: number | null;
   congestion_score: number;
   traffic_status: TrafficStatus;
 }

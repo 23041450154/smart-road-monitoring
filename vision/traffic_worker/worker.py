@@ -31,6 +31,7 @@ def save_window(
     events: list[tuple[Track, str]],
     sample_duration_seconds: float | None = None,
     avg_speed_px: float | None = None,
+    avg_speed_kmh: float | None = None,
     avg_occupancy: float | None = None,
     stopped_ratio: float | None = None,
 ) -> None:
@@ -117,6 +118,7 @@ def save_window(
                 round(sample_duration_seconds, 2) if sample_duration_seconds is not None else None
             ),
             avg_speed_px=avg_speed_px,
+            avg_speed_kmh=avg_speed_kmh,
             avg_occupancy=avg_occupancy,
             stopped_ratio=stopped_ratio,
             congestion_score=result.score,
@@ -155,6 +157,7 @@ def run(camera_id: int, show: bool = False, once: bool = False) -> None:
             float(os.getenv("YOLO_CONFIDENCE", "0.14")),
             os.getenv("YOLO_DEVICE", "cpu"),
             exclusion_zones=exclusion_zones,
+            camera_id=camera_id,
         )
         counter = LineCrossingCounter(
             camera.counting_line or [[0.1, 0.55], [0.9, 0.55]]
@@ -184,6 +187,7 @@ def run(camera_id: int, show: bool = False, once: bool = False) -> None:
                                     events,
                                     sample_duration_seconds=max(1.0, time.monotonic() - window_started),
                                     avg_speed_px=avg_spd,
+                                    avg_speed_kmh=flow_meter.last_avg_speed_kmh,
                                     avg_occupancy=avg_occ,
                                     stopped_ratio=stop_r,
                                 )
@@ -208,6 +212,7 @@ def run(camera_id: int, show: bool = False, once: bool = False) -> None:
                             events,
                             sample_duration_seconds=max(1.0, time.monotonic() - window_started),
                             avg_speed_px=avg_spd,
+                            avg_speed_kmh=flow_meter.last_avg_speed_kmh,
                             avg_occupancy=avg_occ,
                             stopped_ratio=stop_r,
                         )

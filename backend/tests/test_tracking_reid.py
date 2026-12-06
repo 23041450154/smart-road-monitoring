@@ -445,6 +445,91 @@ def test_traffic_flow_meter_ignores_static_and_resets():
     assert meter.snapshot_and_reset() == (None, None, None)
 
 
+def test_all_palembang_camera_homographies_are_invertible_and_accurate():
+    from vision.traffic_worker.speed import (
+        CAMERA_SPEED_CALIBRATIONS,
+        compute_homography,
+        project_point,
+    )
+
+    assert set(CAMERA_SPEED_CALIBRATIONS.keys()) == {1, 2, 3, 4, 5, 6, 7, 8}
+    for cam_id, cal in CAMERA_SPEED_CALIBRATIONS.items():
+        h = compute_homography(cal.src_norm, cal.dst_meters)
+        assert h is not None, f"Homography failed for camera {cam_id}"
+        for (u, v), (exp_x, exp_y) in zip(cal.src_norm, cal.dst_meters, strict=True):
+            pt = project_point(h, u, v)
+            assert pt is not None, f"Projection failed for camera {cam_id}"
+            assert abs(pt[0] - exp_x) < 1e-4
+            assert abs(pt[1] - exp_y) < 1e-4
+
+
+def test_speed_estimator_calibrated_kmh_and_stationary():
+    from vision.traffic_worker.speed import (
+        CAMERA_SPEED_CALIBRATIONS,
+        VehicleSpeedEstimator,
+        compute_homography,
+        project_point,
+    )
+
+    # Camera #7 (KM 12): move a car at constant 36.0 km/h (10 m/s) in world space along the road (0..24m in 2.4s)
+    cal = CAMERA_SPEED_CALIBRATIONS[7]
+    h_inv = compute_homography(cal.dst_meters, cal.src_norm)
+    assert h_inv is not None
+
+    est = VehicleSpeedEstimator(camera_id=7, window_seconds=1.0, min_dt=0.25)
+    fw, fh = 640, 360
+    speeds: list[float] = []
+    for step in range(13):
+        t = step * 0.2  # 0.0s .. 2.4s -> y_m = 10.0 * t (36.0 km/h)
+        y_m = 10.0 * t
+        img_pt = project_point(h_inv, 3.75, y_m)
+        assert img_pt is not None
+        cx, bottom = img_pt[0] * fw, img_pt[1] * fh
+        box = [cx - 20, bottom - 30, cx + 20, bottom]
+        spd = est.update("vehicle_10", box, "car", fw, fh, t, is_stationary=False)
+        if spd is not None:
+            speeds.append(spd)
+
+    assert speeds, "Expected speed readings after warm-up"
+    assert all(34.5 <= s <= 37.5 for s in speeds), f"Expected ~36 km/h, got {speeds}"
+
+    # Stationary vehicle immediately reports 0.0 km/h
+    stopped = est.update("vehicle_10", [100, 100, 140, 140], "car", fw, fh, 3.0, is_stationary=True)
+    assert stopped == 0.0
+
+
+def test_speed_estimator_fallback_and_flow_meter_kmh():
+    from vision.traffic_worker.speed import VehicleSpeedEstimator
+
+    # Uncalibrated camera uses bbox-scale fallback
+    est = VehicleSpeedEstimator(camera_id=999, window_seconds=1.0, min_dt=0.25)
+    fw, fh = 640, 360
+    # Car with ~50px diag (~3.4m) moving 150px/s (~10.2 m/s -> ~36.7 km/h)
+    spd = None
+    for step in range(6):
+        t = step * 0.15
+        x = 50.0 + 150.0 * t
+        box = [x, 200.0, x + 40.0, 230.0]
+        spd = est.update("vehicle_7", box, "car", fw, fh, t)
+
+    assert spd is not None
+    assert 25.0 <= spd <= 50.0
+
+    # TrafficFlowMeter aggregates speed_kmh independently while preserving 3-tuple return
+    meter = TrafficFlowMeter()
+    meter.update(
+        [
+            Track("vehicle_1", "car", 0.9, [0, 0, 40, 30], velocity=(4.0, 0.0), has_moved=True, speed_kmh=40.0),
+            Track("vehicle_2", "motorcycle", 0.8, [50, 0, 70, 30], velocity=(2.0, 0.0), has_moved=True, speed_kmh=20.0),
+        ],
+        frame_width=640,
+    )
+    assert meter.current_avg_speed_kmh == 30.0
+    meter.snapshot_and_reset()
+    assert meter.last_avg_speed_kmh == 30.0
+
+
+
 
 
 

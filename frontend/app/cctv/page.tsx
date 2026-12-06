@@ -143,15 +143,24 @@ function CameraCard({
             </div>
             <div className="border-l border-slate-100 pl-3">
               <div className="flex items-center justify-between text-[11px] text-slate-600 font-medium">
-                <span>Laju Aliran</span>
+                <span>Kecepatan</span>
                 <Gauge size={11} aria-hidden="true" />
               </div>
               <div className="text-sm font-bold tabular text-slate-900 mt-0.5">
-                {trafficItem?.vehicles_per_minute ?? 0}{" "}
-                <span className="text-[11px] font-normal text-slate-600">kend/m</span>
+                {trafficItem?.avg_speed_kmh != null ? (
+                  <>
+                    {Math.round(trafficItem.avg_speed_kmh)}{" "}
+                    <span className="text-[11px] font-normal text-slate-600">km/j</span>
+                  </>
+                ) : (
+                  <>
+                    {trafficItem?.vehicles_per_minute ?? 0}{" "}
+                    <span className="text-[11px] font-normal text-slate-600">kend/m</span>
+                  </>
+                )}
               </div>
-              <span className="mt-0.5 block text-[10px] text-slate-600">
-                Rata-rata per menit
+              <span className="mt-0.5 block text-[10px] text-slate-600 tabular">
+                {trafficItem?.vehicles_per_minute ?? 0} kend/m
               </span>
             </div>
           </div>

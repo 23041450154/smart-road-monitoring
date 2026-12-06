@@ -225,7 +225,9 @@ export default function Dashboard() {
                 <span className="text-xs text-slate-600">kend</span>
               </div>
               <p className="mt-2 text-[11px] text-slate-600 truncate">
-                Laju rerata ~{Math.round(summary.vehicles_last_5_minutes / 5)} kend./mnt
+                {summary.avg_speed_kmh != null
+                  ? `Rerata ~${Math.round(summary.avg_speed_kmh)} km/jam · ${Math.round(summary.vehicles_last_5_minutes / 5)} kend/mnt`
+                  : `Laju rerata ~${Math.round(summary.vehicles_last_5_minutes / 5)} kend./mnt`}
               </p>
             </div>
 

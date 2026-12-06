@@ -61,6 +61,9 @@ def traffic_summary(
         select(func.count(User.id)).where(User.is_verified.is_(True))
     ) or total_users
 
+    speeds = [item.avg_speed_kmh for item in current if item.avg_speed_kmh is not None]
+    city_avg_speed_kmh = round(sum(speeds) / len(speeds), 1) if speeds else None
+
     return TrafficSummary(
         cctv_online=len(current),
         vehicles_last_5_minutes=int(vehicles or 0),
@@ -73,6 +76,7 @@ def traffic_summary(
             )
             or 0
         ),
+        avg_speed_kmh=city_avg_speed_kmh,
         total_users=int(total_users),
         total_routes=int(total_routes),
         active_users=int(active_users),
