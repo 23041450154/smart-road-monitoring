@@ -18,9 +18,10 @@ import {
   YAxis,
 } from "recharts";
 import { EmptyState, ErrorState, StatusBadge, TrendView } from "@/components/ui";
+import { LiveCameraStream } from "@/components/live-camera-stream";
 import { MapPanel } from "@/components/map-panel";
 import { TrafficComments } from "@/components/traffic-comments";
-import { fetcher, getStreamUrl } from "@/lib/api";
+import { fetcher } from "@/lib/api";
 import type {
   Camera,
   HourlyProfileItem,
@@ -33,7 +34,6 @@ import { cleanCameraName, dateTime, fiveMinuteWindowLabel } from "@/lib/utils";
 
 export default function CameraDetailPage() {
   const { id } = useParams<{ id: string }>();
-  const [streamKey, setStreamKey] = useState(0);
   const [streamError, setStreamError] = useState(false);
   const [selectedHour, setSelectedHour] = useState<number>(17);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -247,18 +247,12 @@ export default function CameraDetailPage() {
             }`}
             onDoubleClick={toggleFullscreen}
           >
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={`${getStreamUrl()}/api/cameras/${camera.id}/stream/video?v=${streamKey}`}
+            <LiveCameraStream
+              key={camera.id}
+              cameraId={camera.id}
               alt={`Live stream ${cleanCameraName(camera.name)}`}
-              width={640}
-              height={360}
               className={`h-full w-full ${isFullscreen ? "object-contain" : "object-cover"}`}
-              onLoad={() => setStreamError(false)}
-              onError={() => {
-                setStreamError(true);
-                setTimeout(() => setStreamKey((k: number) => k + 1), 1000);
-              }}
+              onStatusChange={setStreamError}
             />
 
             <button

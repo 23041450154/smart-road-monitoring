@@ -23,8 +23,8 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { MapContainer, Marker, TileLayer, Tooltip, useMap } from "react-leaflet";
+import { LiveCameraStream } from "@/components/live-camera-stream";
 import { StatusBadge } from "@/components/ui";
-import { getStreamUrl } from "@/lib/api";
 import { PALEMBANG_CENTER } from "@/lib/map-utils";
 import type { Camera, TrafficCurrent, TrafficStatus } from "@/lib/types";
 import { cleanCameraName, cn, fiveMinuteWindowLabel } from "@/lib/utils";
@@ -198,7 +198,6 @@ export default function PalembangCctvMap({
   const [flyTarget, setFlyTarget] = useState<{ lat: number; lng: number; tick: number } | null>(null);
   const [resetTick, setResetTick] = useState(0);
   const [mobileListOpen, setMobileListOpen] = useState(false);
-  const [streamKey, setStreamKey] = useState(0);
   const [streamError, setStreamError] = useState(false);
 
   const trafficByCam = useMemo(() => {
@@ -218,7 +217,6 @@ export default function PalembangCctvMap({
   function handleSelectCamera(cam: Camera) {
     setSelectedCameraId(cam.id);
     setStreamError(false);
-    setStreamKey((k) => k + 1);
     setFlyTarget((prev) => ({ lat: cam.latitude, lng: cam.longitude, tick: (prev?.tick ?? 0) + 1 }));
     setMobileListOpen(false);
   }
@@ -479,19 +477,12 @@ export default function PalembangCctvMap({
           </div>
 
           <div className="relative aspect-video w-full bg-slate-950">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              key={`${selectedCamera.id}-${streamKey}`}
-              src={`${getStreamUrl()}/api/cameras/${selectedCamera.id}/stream/video?v=${streamKey}`}
+            <LiveCameraStream
+              key={selectedCamera.id}
+              cameraId={selectedCamera.id}
               alt={`Live stream ${cleanCameraName(selectedCamera.name)}`}
-              width={640}
-              height={360}
               className="h-full w-full object-cover"
-              onLoad={() => setStreamError(false)}
-              onError={() => {
-                setStreamError(true);
-                setTimeout(() => setStreamKey((k) => k + 1), 1500);
-              }}
+              onStatusChange={setStreamError}
             />
             {streamError && (
               <div className="absolute inset-0 flex items-center justify-center bg-slate-950/75 text-xs text-slate-200">

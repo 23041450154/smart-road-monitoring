@@ -236,13 +236,16 @@ def sample_camera(
 
             while time.monotonic() - start_time < duration_seconds:
                 loop_start = time.monotonic()
-                ok, frame = cap.read()
-                if not ok or frame is None:
+                if not cap.grab():
                     time.sleep(0.08)
                     continue
 
                 now = time.monotonic()
                 if now - last_inference_time >= inference_interval:
+                    ok, frame = cap.retrieve()
+                    if not ok or frame is None:
+                        time.sleep(0.05)
+                        continue
                     last_inference_time = now
                     h, w = frame.shape[:2]
                     target_w = 640

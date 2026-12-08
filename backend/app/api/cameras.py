@@ -1,16 +1,18 @@
 import asyncio
+import logging
 import math
 import os
 import queue
+import shutil
+import struct
+import subprocess
 import sys
 import threading
 import time
-from collections import Counter
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-import shutil
-import subprocess
 import numpy as np
 
 # Limit CPU threads for deep learning to keep 2 cores free for HLS decoding & streaming
@@ -313,16 +315,23 @@ class ThreadedCameraReader:
     and falls back to cv2.VideoCapture when appropriate.
     """
 
-    def __init__(self, source: str, is_live: bool = True, target_size: tuple[int, int] = (640, 360)) -> None:
+    def __init__(
+        self,
+        source: str,
+        is_live: bool = True,
+        target_size: tuple[int, int] = (640, 360),
+        target_fps: int = 15,
+    ) -> None:
         self.source = source
         self.is_live = is_live
         self.target_size = target_size
+        self.target_fps = target_fps
         self.frame = None
         self.frame_seq: int = 0
         self.is_fallback: bool = False
         self.running = True
         self.lock = threading.Lock()
-        self._queue: queue.Queue[tuple[np.ndarray, int]] = queue.Queue(maxsize=45)
+        self._queue: queue.Queue[tuple[np.ndarray, int]] = queue.Queue(maxsize=24)
         self._primed: bool = False
         self._proc: subprocess.Popen | None = None
         self.thread = threading.Thread(
@@ -370,8 +379,9 @@ class ThreadedCameraReader:
                 "-reconnect_on_network_error", "1",
                 "-reconnect_delay_max", "2",
                 "-i", self.source,
+                "-threads", "1",
                 "-an",
-                "-vf", f"scale={w}:{h}",
+                "-vf", f"fps={self.target_fps},scale={w}:{h}",
                 "-f", "rawvideo",
                 "-pix_fmt", "bgr24",
                 "-",
@@ -544,7 +554,7 @@ class ThreadedCameraReader:
     def read(self, timeout: float = 0.050) -> tuple[np.ndarray | None, int]:
         if not self._primed:
             start_w = time.monotonic()
-            while self._queue.qsize() < 8 and (time.monotonic() - start_w < 2.5) and self.running:
+            while self._queue.qsize() < 4 and (time.monotonic() - start_w < 2.0) and self.running:
                 time.sleep(0.02)
             self._primed = True
         try:
@@ -626,6 +636,196 @@ def _async_save_window(
         logging.getLogger("traffic-worker").warning("Async save_window failed for cam %d: %s", camera_id, exc)
 
 
+class LiveH264Encoder:
+    """Real-time H.264 fragmented MP4 (fMP4) encoder for low-bitrate MSE live streaming.
+
+    Encodes 640x360 @ 15 FPS BGR frames into ~35-45 KB/s H.264 Constrained Baseline
+    (avc1.42C01F) with 1-second IDR-aligned moof+mdat fragments (~12-15x lighter than MJPEG).
+    """
+
+    def __init__(self, width: int = 640, height: int = 360, fps: int = 15) -> None:
+        self.width = width
+        self.height = height
+        self.fps = fps
+        self.running = False
+        self._proc: subprocess.Popen | None = None
+        self._reader_thread: threading.Thread | None = None
+        self._write_lock = threading.Lock()
+        self.condition = threading.Condition()
+        self.init_segment: bytes | None = None
+        self.latest_fragment: bytes | None = None
+        self.frag_seq: int = 0
+        self._fragments: deque[tuple[int, bytes]] = deque(maxlen=4)
+
+    @staticmethod
+    def _read_exact(stream, n: int) -> bytes | None:
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = stream.read(n - len(buf))
+            if not chunk:
+                return None
+            buf.extend(chunk)
+        return bytes(buf)
+
+    def start(self) -> bool:
+        if not HAS_FFMPEG:
+            return False
+        with self._write_lock:
+            if self.running and self._proc is not None and self._proc.poll() is None:
+                return True
+            self._cleanup_proc()
+            cmd = [
+                "ffmpeg",
+                "-loglevel", "error",
+                "-f", "rawvideo",
+                "-pix_fmt", "bgr24",
+                "-s", f"{self.width}x{self.height}",
+                "-r", str(self.fps),
+                "-i", "pipe:0",
+                "-an",
+                "-c:v", "libx264",
+                "-preset", "ultrafast",
+                "-tune", "zerolatency",
+                "-profile:v", "baseline",
+                "-level", "3.1",
+                "-pix_fmt", "yuv420p",
+                "-threads", "1",
+                "-g", "10",
+                "-keyint_min", "10",
+                "-sc_threshold", "0",
+                "-crf", "28",
+                "-maxrate", "380k",
+                "-bufsize", "420k",
+                "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+                "-flush_packets", "1",
+                "-f", "mp4",
+                "pipe:1",
+            ]
+            try:
+                self._proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                )
+            except Exception as exc:
+                logging.getLogger("traffic-worker").warning("Failed to start LiveH264Encoder: %s", exc)
+                self._proc = None
+                return False
+
+            self.running = True
+            with self.condition:
+                self.init_segment = None
+                self.latest_fragment = None
+                self._fragments.clear()
+
+            self._reader_thread = threading.Thread(
+                target=self._read_boxes_loop,
+                args=(self._proc,),
+                daemon=True,
+                name="H264BoxReader",
+            )
+            self._reader_thread.start()
+            return True
+
+    def _read_boxes_loop(self, proc: subprocess.Popen) -> None:
+        stdout = proc.stdout
+        if stdout is None:
+            return
+        init_parts: list[bytes] = []
+        pending_moof: bytes | None = None
+        try:
+            while self.running:
+                header = self._read_exact(stdout, 8)
+                if not header:
+                    break
+                size, box_type = struct.unpack(">I4s", header)
+                if size == 1:
+                    ext = self._read_exact(stdout, 8)
+                    if not ext:
+                        break
+                    size = struct.unpack(">Q", ext)[0]
+                    body_len = size - 16
+                    prefix = header + ext
+                elif size < 8:
+                    break
+                else:
+                    body_len = size - 8
+                    prefix = header
+
+                body = self._read_exact(stdout, body_len) if body_len > 0 else b""
+                if body is None:
+                    break
+                box = prefix + body
+
+                if box_type == b"ftyp":
+                    init_parts = [box]
+                elif box_type == b"moov":
+                    init_parts.append(box)
+                    init_bytes = b"".join(init_parts)
+                    with self.condition:
+                        self.init_segment = init_bytes
+                        self.condition.notify_all()
+                elif box_type == b"moof":
+                    pending_moof = box
+                elif box_type == b"mdat" and pending_moof is not None:
+                    frag = pending_moof + box
+                    pending_moof = None
+                    with self.condition:
+                        self.frag_seq += 1
+                        self.latest_fragment = frag
+                        self._fragments.append((self.frag_seq, frag))
+                        self.condition.notify_all()
+        except Exception:
+            pass
+        finally:
+            with self.condition:
+                self.condition.notify_all()
+
+    def write_frame(self, frame: np.ndarray) -> None:
+        if not self.running:
+            return
+        if frame.shape[1] != self.width or frame.shape[0] != self.height:
+            frame = cv2.resize(frame, (self.width, self.height))
+        payload = np.ascontiguousarray(frame).tobytes()
+        with self._write_lock:
+            proc = self._proc
+            if not self.running or proc is None or proc.stdin is None or proc.poll() is not None:
+                return
+            try:
+                proc.stdin.write(payload)
+                proc.stdin.flush()
+            except Exception:
+                self._cleanup_proc()
+
+    def _cleanup_proc(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is None:
+            return
+        for pipe in (proc.stdin, proc.stdout):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except Exception:
+                    pass
+        try:
+            proc.terminate()
+            proc.wait(timeout=0.5)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+    def stop(self) -> None:
+        self.running = False
+        with self._write_lock:
+            self._cleanup_proc()
+        with self.condition:
+            self.condition.notify_all()
+
+
 class CameraStreamWorker:
     """Singleton worker per camera to avoid duplicate YOLO inferences and HLS decoding."""
 
@@ -644,7 +844,10 @@ class CameraStreamWorker:
         self.exclusion_zones = exclusion_zones
 
         self._clients: int = 0
+        self._mjpeg_clients: int = 0
+        self._h264_clients: int = 0
         self._last_client_seen: float = time.monotonic()
+        self._last_h264_seen: float = 0.0
         self.running: bool = False
         self.thread: threading.Thread | None = None
         self.lock = threading.Lock()
@@ -652,19 +855,30 @@ class CameraStreamWorker:
         self.latest_jpeg: bytes | None = None
         self.frame_id: int = 0
         self._last_own_save_utc: datetime | None = None
+        self.h264_encoder: LiveH264Encoder = LiveH264Encoder(width=640, height=360, fps=15)
 
-    def add_client(self) -> None:
+    def add_client(self, kind: str = "mjpeg") -> None:
         with self.lock:
-            self._clients += 1
+            if kind == "h264":
+                self._h264_clients += 1
+                self._last_h264_seen = time.monotonic()
+            else:
+                self._mjpeg_clients += 1
+            self._clients = self._mjpeg_clients + self._h264_clients
             self._last_client_seen = time.monotonic()
             if not self.running:
                 self.running = True
                 self.thread = threading.Thread(target=self._worker_loop, daemon=True)
                 self.thread.start()
 
-    def remove_client(self) -> None:
+    def remove_client(self, kind: str = "mjpeg") -> None:
         with self.lock:
-            self._clients = max(0, self._clients - 1)
+            if kind == "h264":
+                self._h264_clients = max(0, self._h264_clients - 1)
+                self._last_h264_seen = time.monotonic()
+            else:
+                self._mjpeg_clients = max(0, self._mjpeg_clients - 1)
+            self._clients = self._mjpeg_clients + self._h264_clients
             self._last_client_seen = time.monotonic()
 
     def is_healthy(self) -> bool:
@@ -677,7 +891,7 @@ class CameraStreamWorker:
 
     def _worker_loop(self) -> None:
         is_live = self.video_source.startswith("http://") or self.video_source.startswith("https://")
-        reader = ThreadedCameraReader(self.video_source, is_live=is_live, target_size=(640, 360))
+        reader = ThreadedCameraReader(self.video_source, is_live=is_live, target_size=(640, 360), target_fps=15)
         model_candidates = [
             PROJECT_ROOT / "yolo11s_openvino_model",
             Path("/app/yolo11s_openvino_model"),
@@ -745,7 +959,7 @@ class CameraStreamWorker:
         latest_tracks: list[Track] = []
         last_frame_time = time.monotonic()
         last_inference_time = 0.0
-        min_inference_interval = float(os.getenv("STREAM_YOLO_INTERVAL", "0.080"))  # ~12 inferences/sec on 15 FPS stream for responsive night motorcycle tracking
+        min_inference_interval = float(os.getenv("STREAM_YOLO_INTERVAL", "0.150"))  # ~6-7 inferences/sec + velocity extrapolation for smooth 15 FPS without CPU starvation
         last_read_seq = -1
         last_new_frame_time = time.monotonic()
 
@@ -909,33 +1123,57 @@ class CameraStreamWorker:
                         is_fallback=reader.is_fallback,
                     )
 
-                    # 3. High-speed JPEG encoding (Quality 40 cuts ~25% TCP packet count per frame to minimize micro-stalls)
-                    ret, buf = cv2.imencode(".jpg", frame_small, [cv2.IMWRITE_JPEG_QUALITY, 40])
-                    if ret:
-                        frame_bytes = buf.tobytes()
-                        with self.condition:
-                            self.latest_jpeg = frame_bytes
-                            self.frame_id += 1
-                            self.condition.notify_all()
+                    # 3. Feed H.264 fMP4 encoder (primary low-bitrate ~35-45 KB/s stream) when H.264 viewers are connected
+                    with self.lock:
+                        want_h264 = self._h264_clients > 0
+                        want_mjpeg = self._mjpeg_clients > 0
+                        h264_idle = (not want_h264) and self.h264_encoder.running and (time.monotonic() - self._last_h264_seen > 5.0)
+
+                    if want_h264:
+                        if not self.h264_encoder.running or (
+                            self.h264_encoder._proc is None or self.h264_encoder._proc.poll() is not None
+                        ):
+                            self.h264_encoder.start()
+                        self.h264_encoder.write_frame(frame_small)
+                    elif h264_idle:
+                        self.h264_encoder.stop()
+
+                    # 4. Encode MJPEG only when MJPEG fallback clients are connected (15 FPS, optimized q=35)
+                    if want_mjpeg:
+                        ret, buf = cv2.imencode(
+                            ".jpg",
+                            frame_small,
+                            [cv2.IMWRITE_JPEG_QUALITY, 35, cv2.IMWRITE_JPEG_OPTIMIZE, 1],
+                        )
+                        if ret:
+                            frame_bytes = buf.tobytes()
+                            with self.condition:
+                                self.latest_jpeg = frame_bytes
+                                self.frame_id += 1
+                                self.condition.notify_all()
                 except Exception as exc:
                     logging.getLogger("traffic-worker").warning("Error annotating/encoding frame: %s", exc)
 
-                # Adaptive jitter pacing: lock onto native 15 FPS Palembang HLS (66.7ms) without starving
-                # between 6.67s segments, while still draining smoothly if a 25 FPS source is played.
+                # Locked 15.0 FPS pacing: drop surplus oldest queued frames if backlog builds up
+                # instead of running at 25 FPS (which previously saturated client bandwidth at 5 Mbps).
+                while reader._queue.qsize() > 12:
+                    try:
+                        reader._queue.get_nowait()
+                    except queue.Empty:
+                        break
                 qsize = reader._queue.qsize()
-                if qsize > 25:
-                    target_interval = 0.040  # drain 25 FPS / surplus buffer smoothly
-                elif qsize > 18:
-                    target_interval = 0.060  # gently trim latency
-                elif qsize < 6:
+                if qsize > 8:
+                    target_interval = 0.062  # gently trim latency
+                elif qsize < 3:
                     target_interval = 0.072  # protect buffer from starvation
                 else:
-                    target_interval = 0.0667  # steady 15.0 FPS matching Palembang CCTV native rate
+                    target_interval = 0.0667  # steady 15.0 FPS
 
                 elapsed = time.monotonic() - loop_start
                 if elapsed < target_interval:
                     time.sleep(target_interval - elapsed)
         finally:
+            self.h264_encoder.stop()
             reader.stop()
             executor.shutdown(wait=False)
             with self.lock:
@@ -1001,7 +1239,7 @@ def _create_placeholder_jpeg(text: str = "Menghubungkan ke CCTV...") -> bytes:
 LOADING_JPEG = _create_placeholder_jpeg("Menghubungkan ke CCTV...")
 
 
-async def _generate_video_stream(camera: Camera, video_source: str, request: Request | None = None):
+def _resolve_worker_for_camera(camera: Camera, video_source: str) -> CameraStreamWorker:
     exclusion_zones = CAMERA_EXCLUSION_ZONES.get(camera.id, [])
     if not exclusion_zones and camera.name:
         lower_name = camera.name.lower()
@@ -1014,14 +1252,27 @@ async def _generate_video_stream(camera: Camera, video_source: str, request: Req
 
     counting_line = camera.counting_line or [[0.1, 0.55], [0.9, 0.55]]
     hub = CameraStreamHub.get_hub()
-    worker = hub.get_or_create(
+    return hub.get_or_create(
         camera_id=camera.id,
         camera_name=camera.name or "",
         video_source=video_source,
         counting_line=counting_line,
         exclusion_zones=exclusion_zones,
     )
-    worker.add_client()
+
+
+def _resolve_camera_video_source(camera: Camera) -> str:
+    if camera.stream_type == "hls" and camera.stream_url:
+        return camera.stream_url
+    video_path = PROJECT_ROOT / "vision" / "samples" / "traffic.mp4"
+    if not video_path.exists():
+        raise HTTPException(status_code=404, detail="Video sample not found")
+    return str(video_path)
+
+
+async def _generate_video_stream(camera: Camera, video_source: str, request: Request | None = None):
+    worker = _resolve_worker_for_camera(camera, video_source)
+    worker.add_client("mjpeg")
     last_sent_frame_id = -1
 
     try:
@@ -1069,27 +1320,102 @@ async def _generate_video_stream(camera: Camera, video_source: str, request: Req
                     + b"\r\n"
                 )
 
-            await asyncio.sleep(0.010)
+            await asyncio.sleep(0.015)
     finally:
-        worker.remove_client()
+        worker.remove_client("mjpeg")
 
+
+async def _generate_fmp4_stream(camera: Camera, video_source: str, request: Request | None = None):
+    worker = _resolve_worker_for_camera(camera, video_source)
+    worker.add_client("h264")
+    encoder = worker.h264_encoder
+
+    try:
+        # Wait up to 8s for encoder to emit ftyp+moov init segment
+        wait_start = time.monotonic()
+        init_seg: bytes | None = None
+        while time.monotonic() - wait_start < 8.0:
+            if request is not None and await request.is_disconnected():
+                return
+            if not worker.is_healthy():
+                return
+            init_seg = encoder.init_segment
+            if init_seg is not None:
+                break
+            await asyncio.sleep(0.05)
+
+        if init_seg is None:
+            return
+
+        yield init_seg
+
+        # Immediately send up to the latest 2 IDR-aligned fragments (~1.33s) for instant smooth startup
+        last_seq = 0
+        initial_frags: list[bytes] = []
+        with encoder.condition:
+            if encoder._fragments:
+                recent = list(encoder._fragments)[-2:]
+                for seq, frag in recent:
+                    last_seq = seq
+                    initial_frags.append(frag)
+        for frag in initial_frags:
+            yield frag
+
+        while True:
+            if request is not None and await request.is_disconnected():
+                break
+            if not worker.is_healthy():
+                break
+
+            to_send: list[bytes] = []
+            with encoder.condition:
+                # If encoder restarted (init changed), break so client reconnects cleanly with new moov
+                if encoder.init_segment is not init_seg:
+                    break
+                newer = [(seq, frag) for seq, frag in encoder._fragments if seq > last_seq]
+                if newer:
+                    # If client fell behind by >2 fragments, jump to the latest IDR fragment to stay live
+                    if len(newer) > 2:
+                        newer = newer[-1:]
+                    for seq, frag in newer:
+                        last_seq = seq
+                        to_send.append(frag)
+
+            for frag in to_send:
+                yield frag
+
+            await asyncio.sleep(0.04)
+    finally:
+        worker.remove_client("h264")
 
 
 @router.get("/{camera_id}/stream/video")
 def stream_video(camera_id: int, request: Request, db: Session = Depends(get_db)):
     camera = get_camera_or_404(db, camera_id)
-    if camera.stream_type == "hls" and camera.stream_url:
-        video_source = camera.stream_url
-    else:
-        video_path = PROJECT_ROOT / "vision" / "samples" / "traffic.mp4"
-        if not video_path.exists():
-            raise HTTPException(status_code=404, detail="Video sample not found")
-        video_source = str(video_path)
+    video_source = _resolve_camera_video_source(camera)
     return StreamingResponse(
         _generate_video_stream(camera, video_source, request),
         media_type="multipart/x-mixed-replace; boundary=frame",
         headers={
             "Cache-Control": "no-cache, no-store, must-revalidate, pre-check=0, post-check=0, max-age=0",
+            "Pragma": "no-cache",
+            "Expires": "0",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.get("/{camera_id}/stream/fmp4")
+def stream_fmp4(camera_id: int, request: Request, db: Session = Depends(get_db)):
+    if not HAS_FFMPEG:
+        raise HTTPException(status_code=503, detail="H.264 encoder unavailable")
+    camera = get_camera_or_404(db, camera_id)
+    video_source = _resolve_camera_video_source(camera)
+    return StreamingResponse(
+        _generate_fmp4_stream(camera, video_source, request),
+        media_type="video/mp4",
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate, max-age=0",
             "Pragma": "no-cache",
             "Expires": "0",
             "X-Accel-Buffering": "no",
